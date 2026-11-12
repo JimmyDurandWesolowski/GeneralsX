@@ -1,0 +1,7 @@
+# built game, generated data and downloads (large / reproducible)
+GeneralsZH/
+Mods/
+tools/realesrgan/
+.venv/
+__pycache__/
+*.pyc
