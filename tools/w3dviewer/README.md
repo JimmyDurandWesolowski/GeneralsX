@@ -20,6 +20,7 @@ skips skinned meshes and animations; the unit viewer below handles both.
 
 ## Unit viewer (any unit, health states, animations)
 
+    .venv/bin/pip install imgui==2.0.0 PyOpenGL                      # once (already done here)
     .venv/bin/python unitviewer.py                                   # browser window
     .venv/bin/python unitviewer.py --unit AmericaInfantryRanger --health REALLYDAMAGED --flags MOVING
     .venv/bin/python unitviewer.py sheet GLAVehicleScudLauncher      # PNG grid: health x idle/moving/attacking
