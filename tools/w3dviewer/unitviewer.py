@@ -69,10 +69,11 @@ class Stage:
             anim = it['anims'][it['anim_idx']][1] if it['anims'] else None
             f = frame if frame is not None and it is self.main else posed.anim_frame(anim, it['state'].mode, t, speed)
             pm = it['model']
-            extra = posed.procedural(pm.model, it['draw'], it['state'], t, moving, turret)
+            extra = posed.procedural(pm.model, it['draw'], it['state'], t, moving, turret, axes=pm.spin_axes)
             mats = pm.matrices(anim, f, extra)
             static = pm.matrices(anim, f, posed.procedural(pm.model, it['draw'], it['state'], t, False, turret)) if extra else mats
-            tread = (t * it['draw'].tread_rate * 0.25) % 1.0 if moving and it['draw'].tread_rate else 0.0
+            # W3DTankDraw: every tread's U offset -= TreadAnimationRate (per second) while driving straight
+            tread = (-t * it['draw'].tread_rate) % 1.0 if moving and it['draw'].tread_rate else 0.0
             pm.draw(ctx, prog, view_proj, mats, anim, f, it['state'].hideshow, tread, wire, use_colors=use_colors,
                     static_mats=static)
 

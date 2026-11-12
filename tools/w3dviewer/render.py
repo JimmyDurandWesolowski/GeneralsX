@@ -32,6 +32,8 @@ uniform bool vertex_lighting;
 uniform vec3 light_dir;
 uniform vec3 tint;
 uniform vec4 flat_color;
+uniform bool overlay_alpha;  // paint alpha-blended over an opaque shiny env pass (e.g. LAKEDUSK)
+uniform vec3 shine_color;
 uniform bool house_alpha;   // ZHCA_ textures: team colour shows through (1 - alpha), W3DAssetManager remapAlphaTexture32Bit
 uniform vec3 house_color;
 in vec3 v_normal; in vec2 v_uv; in float v_light; in vec3 v_color;
@@ -39,6 +41,7 @@ out vec4 color;
 void main() {
     if (flat_color.a > 0.0) { color = flat_color; return; }
     vec4 base = has_tex ? texture(tex, v_uv) : vec4(0.7, 0.7, 0.7, 1.0);
+    if (overlay_alpha) { base.rgb = mix(shine_color, base.rgb, base.a); base.a = 1.0; }
     if (house_alpha) { base.rgb = mix(base.rgb, house_color, 1.0 - base.a); base.a = 1.0; }
     if (base.a < 0.4) discard;
     float diffuse = vertex_lighting ? v_light : max(dot(normalize(v_normal), -light_dir), 0.0);
@@ -150,6 +153,8 @@ class GpuModel:
             prog['has_tex'].value = tex is not None
             if 'house_alpha' in prog:
                 prog['house_alpha'].value = False
+            if 'overlay_alpha' in prog:
+                prog['overlay_alpha'].value = False
             if tex is not None:
                 tex.use(0)
             prog['flat_color'].value = (0, 0, 0, 0)
@@ -168,6 +173,8 @@ class Renderer:
         self.ctx = ctx
         self.prog = ctx.program(vertex_shader=VERT, fragment_shader=FRAG)
         self.prog['tex'].value = 0
+        if 'shine_color' in self.prog:
+            self.prog["shine_color"].value = (0.51, 0.47, 0.48)   # average colour of the LAKEDUSK env map
         light = np.array([-0.5, -0.6, -0.65], np.float32)
         self.prog['light_dir'].value = tuple(light / np.linalg.norm(light))
 

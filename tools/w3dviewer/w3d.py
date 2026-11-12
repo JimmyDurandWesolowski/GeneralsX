@@ -15,6 +15,7 @@ VERTEX_INFLUENCES = 0x0E
 ANIMATION, ANIMATION_HEADER, ANIMATION_CHANNEL, BIT_CHANNEL = 0x200, 0x201, 0x202, 0x203
 COMPRESSED_ANIMATION, COMPRESSED_ANIMATION_HEADER, COMPRESSED_ANIMATION_CHANNEL, COMPRESSED_BIT_CHANNEL = 0x280, 0x281, 0x282, 0x283
 TEXTURES, TEXTURE, TEXTURE_NAME = 0x30, 0x31, 0x32
+SHADERS = 0x29
 MATERIAL_PASS, TEXTURE_STAGE, TEXTURE_IDS, STAGE_TEXCOORDS = 0x38, 0x48, 0x49, 0x4A
 HIERARCHY, HIERARCHY_HEADER, PIVOTS = 0x100, 0x101, 0x102
 HLOD, HLOD_HEADER, HLOD_LOD_ARRAY, HLOD_SUB_OBJECT = 0x700, 0x701, 0x702, 0x704
@@ -127,8 +128,15 @@ def _quat_to_matrix(q):
 
 
 def _read_mesh(data, start, end):
-    attrs, name, positions, normals, tris, uvs, tex_names, tex_ids, colors = 0, '?', None, None, None, None, [], None, None
-    influences = None
+    """Geometry plus the material pass the player actually sees.
+
+    Multi-pass meshes are common: (opaque env map 'LAKEDUSK' + paint alpha-blended over it) or
+    (paint + additive glow/night pass). The visible paint is the alpha-blended pass in the first case
+    (overlay=True: its alpha shows the shiny base through) and the first pass otherwise. Texture ids
+    may be per triangle (several textures in one mesh): face_textures then holds a name per triangle.
+    """
+    attrs, name, positions, normals, tris, tex_names = 0, '?', None, None, None, []
+    influences, shaders, passes = None, [], []
     for cid, b, e, sub in _chunks(data, start, end):
         if cid == MESH_HEADER3:
             attrs = struct.unpack_from('<I', data, b + 4)[0]
@@ -143,33 +151,61 @@ def _read_mesh(data, start, end):
         elif cid == TRIANGLES:
             raw = np.frombuffer(data, '<u4', (e - b) // 4, b).reshape(-1, 8)  # Vindex[3], attr, normal[3], dist
             tris = raw[:, :3].copy()
+        elif cid == SHADERS:
+            shaders = [(data[o + 7], data[o + 3]) for o in range(b, e, 16)]   # (SrcBlend, DestBlend)
         elif cid == TEXTURES:
             for c2, b2, e2, _ in _chunks(data, b, e):
                 if c2 == TEXTURE:
                     for c3, b3, e3, _ in _chunks(data, b2, e2):
                         if c3 == TEXTURE_NAME:
                             tex_names.append(_cstr(data[b3:e3]))
-        elif cid == MATERIAL_PASS and uvs is None:
+        elif cid == MATERIAL_PASS:
+            p = dict(shader=None, tex_ids=None, uvs=None, colors=None)
             for c2, b2, e2, _ in _chunks(data, b, e):
-                if c2 == 0x3B and colors is None:  # DCG: RGBA u8 per vertex
-                    colors = np.frombuffer(data, 'u1', e2 - b2, b2).reshape(-1, 4)[:, :3].astype(np.float32) / 255
-                if c2 == TEXTURE_STAGE:
+                if c2 == 0x3A:
+                    ids = np.frombuffer(data, '<u4', (e2 - b2) // 4, b2)
+                    p['shader'] = int(ids[0]) if len(ids) else None
+                elif c2 == 0x3B and p['colors'] is None:  # DCG: RGBA u8 per vertex
+                    p['colors'] = np.frombuffer(data, 'u1', e2 - b2, b2).reshape(-1, 4)[:, :3].astype(np.float32) / 255
+                elif c2 == TEXTURE_STAGE and p['tex_ids'] is None:   # first stage only
                     for c3, b3, e3, _ in _chunks(data, b2, e2):
-                        if c3 == TEXTURE_IDS and tex_ids is None:
-                            tex_ids = np.frombuffer(data, '<u4', (e3 - b3) // 4, b3)
-                        elif c3 == STAGE_TEXCOORDS and uvs is None:
-                            uvs = np.frombuffer(data, '<f4', (e3 - b3) // 4, b3).reshape(-1, 2)
-    texture = None
-    if tex_names:
-        idx = int(tex_ids[0]) if tex_ids is not None and len(tex_ids) else 0
-        texture = tex_names[idx] if idx < len(tex_names) else tex_names[0]
+                        if c3 == TEXTURE_IDS:
+                            p['tex_ids'] = np.frombuffer(data, '<u4', (e3 - b3) // 4, b3)
+                        elif c3 == STAGE_TEXCOORDS:
+                            p['uvs'] = np.frombuffer(data, '<f4', (e3 - b3) // 4, b3).reshape(-1, 2)
+            passes.append(p)
     if positions is None or tris is None:
         return None
     if normals is None:
         normals = np.zeros_like(positions)
-    return Mesh(name, attrs, positions.astype(np.float32), normals.astype(np.float32),
-                None if uvs is None else uvs.astype(np.float32), tris, texture, colors,
-                influences if influences is not None and len(influences) == len(positions) else None)
+
+    def blend(p):
+        return shaders[p['shader']] if p['shader'] is not None and p['shader'] < len(shaders) else (1, 0)
+    textured = [p for p in passes if p['tex_ids'] is not None and len(p['tex_ids'])]
+    chosen, overlay = (textured[0] if textured else (passes[0] if passes else None)), False
+    for p in textured[1:]:
+        if blend(p) == (2, 5) and blend(textured[0])[1] == 0:   # SRC_ALPHA / INV_SRC_ALPHA over an opaque base
+            chosen, overlay = p, True
+    texture, face_tex, uvs, colors = None, None, None, None
+    if chosen is not None:
+        uvs, colors = chosen['uvs'], chosen['colors']
+        if uvs is None:   # stage without its own UVs: borrow any pass's
+            uvs = next((p['uvs'] for p in passes if p['uvs'] is not None), None)
+        if colors is None:
+            colors = next((p['colors'] for p in passes if p['colors'] is not None), None)
+        ids = chosen['tex_ids']
+        if ids is not None and len(ids) and tex_names:
+            names = [tex_names[k] if k < len(tex_names) else tex_names[0] for k in ids.tolist()]
+            texture = names[0]
+            if len(ids) == len(tris) and len(set(names)) > 1:
+                face_tex = names
+    if uvs is not None and len(uvs) != len(positions):
+        uvs = None
+    m = Mesh(name, attrs, positions.astype(np.float32), normals.astype(np.float32),
+             None if uvs is None else uvs.astype(np.float32), tris, texture, colors,
+             influences if influences is not None and len(influences) == len(positions) else None)
+    m.face_textures, m.overlay = face_tex, overlay
+    return m
 
 
 def load(data, name='model'):

@@ -49,7 +49,8 @@ imgui + glfw); `w3d.py` reads skins (VERTEX_INFLUENCES), HLOD skeleton names and
     .venv/bin/python ../bigtools/bigpack.py ~/GeneralsX/Mods/build/mips ~/GeneralsX/Mods/enhanced/SharpMips.big
     .venv/bin/python compare.py --mod ~/GeneralsX/Mods/enhanced/ModelAO.big avcrusader abbtcmdhqa
 
-- `aobake.py`: ambient occlusion per vertex, stored as W3D DCG vertex colours (engine multiplies
+- `aobake.py`: ambient occlusion per vertex, stored as W3D DCG vertex colours in every visible pass
+  (base + paint blended over an env map; additive glow passes untouched) (engine multiplies
   ambient+diffuse by them, see MeshMatDescClass::Post_Load_Process). Skips skins, hidden, prelit,
   additive and emissive meshes; see-through (alpha-test/blend) meshes don't occlude.
 - `sharpmips.py`: keeps DDS level 0 byte-identical, rebuilds mips 1..n with linear-light Lanczos +

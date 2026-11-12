@@ -82,7 +82,7 @@ class MeshInfo:
         self.attrs, self.name = 0, '?'
         self.positions = self.normals = self.tris = None
         self.reason = None
-        dest_blends, emissive, diffuse, prelit, cutout = [], False, False, False, False
+        shaders, pass_shader, emissive, diffuse, prelit = [], [], False, False, False
         for cid, cb, ce, _ in w3d._chunks(data, b, e):
             if cid == HEADER3:
                 self.attrs = struct.unpack_from('<I', data, cb + 4)[0]
@@ -95,10 +95,13 @@ class MeshInfo:
             elif cid == w3d.TRIANGLES:
                 self.tris = np.frombuffer(data, '<u4', (ce - cb) // 4, cb).reshape(-1, 8)[:, :3]
             elif cid == SHADERS:
-                for o in range(cb, ce, 16):
-                    dest_blends.append(data[o + 3])
-                    # alpha test (byte 12) or alpha blending: see-through (fences, nets, foliage)
-                    cutout |= data[o + 12] != 0 or data[o + 3] == 5
+                shaders = [(data[o + 7], data[o + 3], data[o + 12]) for o in range(cb, ce, 16)]  # src, dest, alpha test
+            elif cid == MATERIAL_PASS:
+                sid = None
+                for c2, b2, e2, _ in w3d._chunks(data, cb, ce):
+                    if c2 == 0x3A and e2 > b2:
+                        sid = struct.unpack_from('<I', data, b2)[0]
+                pass_shader.append(sid)
             elif cid == VMATS:
                 for c2, b2, e2, _ in w3d._chunks(data, cb, ce):
                     if c2 == VMAT:
@@ -109,7 +112,13 @@ class MeshInfo:
                                 diffuse |= any(dif) or any(amb)
             elif cid in PRELIT:
                 prelit = True
-        self.cutout = cutout
+        sh = [shaders[i] if i is not None and i < len(shaders) else (1, 0, 0) for i in pass_shader] or \
+             [shaders[0] if shaders else (1, 0, 0)]
+        base = sh[0]   # the first pass is the base layer; later passes are overlays (paint over env map, glow)
+        # see-through only when the base itself is alpha-tested or alpha-blended (fences, nets, foliage)
+        self.cutout = bool(base[2]) or base[1] == 5
+        # passes that receive the occlusion: everything except additive/modulating glow layers
+        self.ao_passes = [i for i, x in enumerate(sh) if x[1] not in (1, 2, 3)]
         geom = self.attrs & GEOM_MASK
         if self.positions is None or self.tris is None or self.normals is None:
             self.reason = 'no geometry'
@@ -119,7 +128,7 @@ class MeshInfo:
             self.reason = 'hidden'
         elif prelit:
             self.reason = 'prelit'
-        elif any(db in (1, 2, 3) for db in dest_blends):
+        elif base[1] in (1, 2, 3) or not self.ao_passes:
             self.reason = 'additive/blended fx'
         elif emissive or not diffuse:
             self.reason = 'emissive/unlit material'
@@ -208,11 +217,15 @@ class Baker:
 
 
 def patch_mesh(data, info, colors):
-    """Return new MESH chunk bytes with a DCG (RGBA u8 per vertex) in the first material pass."""
-    parts, done = [], False
+    """Return new MESH chunk bytes with a DCG (RGBA u8 per vertex) in every material pass that shows
+    the surface (base pass and alpha-blended paint over an env-map base); additive glow passes are
+    left alone."""
+    parts, done, pass_no = [], False, -1
     for cid, cb, ce, sub in w3d._chunks(data, info.b, info.e):
         body = data[cb:ce]
-        if cid == MATERIAL_PASS and not done:
+        if cid == MATERIAL_PASS:
+            pass_no += 1
+        if cid == MATERIAL_PASS and pass_no in getattr(info, 'ao_passes', [0]):
             sub_parts, had = [], False
             for c2, b2, e2, s2 in w3d._chunks(data, cb, ce):
                 if c2 == DCG and not had:

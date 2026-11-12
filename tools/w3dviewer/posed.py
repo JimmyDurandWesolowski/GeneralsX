@@ -13,6 +13,8 @@ def _rot(axis, angle):
     m = np.eye(4, dtype=np.float32)
     if axis == 'z':
         m[:2, :2] = [[c, -s], [s, c]]
+    elif axis == 'x':
+        m[1, 1], m[1, 2], m[2, 1], m[2, 2] = c, -s, s, c
     else:  # y
         m[0, 0], m[0, 2], m[2, 0], m[2, 2] = c, s, -s, c
     return m
@@ -56,11 +58,11 @@ class ModelCache:
 
 
 class PosedPart:
-    def __init__(self, ctx, mesh, bone, tex, tint, tris=None, nospin=False):
+    def __init__(self, ctx, mesh, bone, tex, tint, tris=None, nospin=False, tex_name=None):
         T = mesh.triangles if tris is None else tris
         self.mesh, self.bone, self.tint, self.nospin = mesh, bone, tint, nospin
         self.short = mesh.name.split('.')[-1].upper()
-        self.tread = -1 if self.short.startswith('TREADSR') else (1 if self.short.startswith('TREADS') else 0)
+        self.tread = 1 if self.short.startswith('TREADS') else 0
         self.pos = mesh.positions[T].reshape(-1, 3)
         self.nrm = mesh.normals[T].reshape(-1, 3)
         uv = mesh.uvs[T].reshape(-1, 2) if mesh.uvs is not None else np.zeros((len(self.pos), 2), np.float32)
@@ -71,7 +73,8 @@ class PosedPart:
         vbo = ctx.buffer(data.tobytes(), dynamic=self.infl is not None)
         ibo = ctx.buffer(np.arange(len(self.pos), dtype='u4').tobytes())
         self.gpu = render.Part(vbo, ibo, tex, np.eye(4, dtype='f4'), tint)
-        self.zhca = (mesh.texture or '').upper().startswith('ZHCA')
+        self.zhca = (tex_name or mesh.texture or '').upper().startswith('ZHCA')
+        self.overlay = bool(getattr(mesh, 'overlay', False))
 
     def skin(self, mats):
         """Deform a skin on the CPU: every vertex follows its single bone (W3D skins are 1-bone)."""
@@ -94,17 +97,37 @@ class PosedModel:
             short = mesh.name.split('.')[-1].upper()
             if not show_fx and ('FX' in short or 'MUZZLE' in short):
                 continue
-            key = (mesh.texture or '').lower()
-            if key not in textures:
-                textures[key] = render.upload_texture(ctx, assets, mesh.texture)
             tint = render.TEAM_COLOR if render.is_house_color(mesh) else (1, 1, 1)
             stray = _stray_triangles(mesh) if bone in spin and mesh.influences is None else None
+            groups = [(mesh.triangles, False)]
             if stray is not None and stray.any():
-                self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint, mesh.triangles[~stray]))
-                self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint, mesh.triangles[stray], nospin=True))
-            else:
-                self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint))
+                groups = [(mesh.triangles[~stray], False), (mesh.triangles[stray], True)]
+            face_tex = getattr(mesh, 'face_textures', None)
+            for tris, nospin in groups:
+                if face_tex is None:
+                    by_tex = {mesh.texture: tris}
+                else:   # several textures in one mesh: one GPU part per texture
+                    rows = {tuple(t): i for i, t in enumerate(mesh.triangles.tolist())}
+                    by_tex = {}
+                    for t in tris.tolist():
+                        by_tex.setdefault(face_tex[rows[tuple(t)]], []).append(t)
+                for tname, tt in by_tex.items():
+                    key = (tname or '').lower()
+                    if key not in textures:
+                        textures[key] = render.upload_texture(ctx, assets, tname)
+                    self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint, np.asarray(tt, mesh.triangles.dtype),
+                                                nospin=nospin, tex_name=tname))
         self.triangles = sum(len(p.pos) // 3 for p in self.parts)
+        # spin axle per tire bone: the game always uses the bone's Y; a few assets model the wheel
+        # around another axis (Battle Bus HighDef, some damaged civilians), so use the wheel's thin axis.
+        self.spin_axes = {}
+        for b in spin:
+            pts = [p.pos for p in self.parts if p.bone == b and p.infl is None and not p.nospin]
+            if not pts:
+                continue
+            ext = np.ptp(np.vstack(pts), 0)
+            k = int(np.argmin(ext))
+            self.spin_axes[b] = 'xyz'[k] if ext[k] < 0.8 * ext[1] else 'y'
         mats = self.matrices()
         pts = np.vstack([self.world_points(p, mats) for p in self.parts]) if self.parts else np.zeros((1, 3))
         self.min, self.max = pts.min(0), pts.max(0)
@@ -148,8 +171,9 @@ class PosedModel:
             prog['model'].write(M.T.astype('f4').copy().tobytes())
             prog['tint'].value = part.tint
             prog['has_tex'].value = part.gpu.tex is not None
-            prog['uv_offset'].value = (tread_uv * part.tread, 0.0)
+            prog['uv_offset'].value = (tread_uv if part.tread else 0.0, 0.0)   # driving straight: all treads alike
             prog['house_alpha'].value = part.zhca
+            prog['overlay_alpha'].value = part.overlay
             prog['house_color'].value = tuple(render.TEAM_COLOR)
             if part.gpu.tex is not None:
                 part.gpu.tex.use(0)
@@ -164,6 +188,7 @@ class PosedModel:
                 ctx.wireframe = False
         prog['uv_offset'].value = (0.0, 0.0)
         prog['house_alpha'].value = False
+        prog['overlay_alpha'].value = False
 
 
 def _stray_triangles(mesh):
@@ -200,7 +225,7 @@ def anim_frame(anim, mode, t, speed=1.0):
     return float(f)
 
 
-def procedural(model, draw_module, state, t, moving, turret_sweep, wheel_speed=6.0):
+def procedural(model, draw_module, state, t, moving, turret_sweep, wheel_speed=6.0, axes=None):
     """Extra per-bone rotations: spinning tires (Rotate_Y like W3DTruckDraw) and a sweeping turret
     (Rotate_Z on the turret bone, like W3DModelDraw's turret handling)."""
     extra = {}
@@ -208,7 +233,7 @@ def procedural(model, draw_module, state, t, moving, turret_sweep, wheel_speed=6
         for name in draw_module.tires:
             i = model.bone_index(name)
             if i >= 0:
-                extra[i] = _rot('y', t * wheel_speed)
+                extra[i] = _rot((axes or {}).get(i, 'y'), t * wheel_speed)
     if turret_sweep and state is not None:
         if state.turret:
             i = model.bone_index(state.turret)
