@@ -5,7 +5,7 @@
 # Visual mods (files in ~/GeneralsX/Mods/enhanced/, nothing in the Steam folder is modified):
 #   GX_MODS="ao mips"  (default) baked ambient occlusion on models + sharper texture mipmaps
 #   GX_MODS="ao"       only the model occlusion       GX_MODS="mips"  only the texture mipmaps
-#   GX_MODS="geo mips" pilot: model occlusion + extra polygons (round Crusader barrel so far)
+#   GX_MODS="geo mips" pilot: occlusion + extra polygons (round parts, bevels) on 24 vehicles
 #   GX_MODS=none       stock game data
 # Set NO_VKBASALT=1 to launch without vkBasalt post-processing.
 # Note: mods change game files, so use GX_MODS=none for online games with unmodded players.

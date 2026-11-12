@@ -32,3 +32,8 @@ Files: `w3d.py` (W3D reader), `assets.py` (.big lookup), `pn.py` (auto-smooth + 
   unsharp mask (what you see at RTS zoom). `dxt.py` = DXT1/3/5 decoder + Pillow encoder.
 - `compare.py`: stock vs mod sheet, close-up and in-game pixel size; uses the game's real mip chain.
 - Toggle in game: `GX_MODS="ao mips"` (default) / `"ao"` / `"mips"` / `none` with ~/GeneralsX/play-zh.sh.
+- `geobake.py` (pilot, 24 vehicles + variants): rounds cylindrical parts (barrels, wheels, missiles;
+  hexagon-aware, rejects track loops via radius check, keeps painted hubs) and adds thin bevel
+  strips on convex edges the artist made hard (smooth-shaded edges and TREAD meshes are skipped).
+  Output is re-baked with aobake and merged into ModelAOGeo.big (`GX_MODS="geo mips"`).
+      .venv/bin/python geobake.py --out ~/GeneralsX/Mods/build/geo --filter '^(avcrusader|nvbtmstr)' --bevel 0.012

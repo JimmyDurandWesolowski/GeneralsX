@@ -24,11 +24,12 @@ import struct
 import numpy as np
 
 import w3d
-from aobake import model_entries, chunk
+from aobake import model_entries, chunk, MeshInfo, mesh_bones
 
 HEADER3, VERTICES, NORMALS, TRIANGLES, SHADE_IDX = 0x1F, 0x02, 0x03, 0x20, 0x22
 MATERIAL_PASS, VMAT_IDS, SHADER_IDS, DCG, TEX_STAGE, TEX_IDS, STAGE_UV = 0x38, 0x39, 0x3A, 0x3B, 0x48, 0x49, 0x4A
-SUPPORTED = {HEADER3, VERTICES, NORMALS, TRIANGLES, SHADE_IDX, 0x28, 0x29, 0x2A, 0x30, MATERIAL_PASS, 0x0C}
+AABTREE = 0x90  # bounding-box tree for ray picking: dropped on rewrite, the engine then ray-casts brute force
+SUPPORTED = {AABTREE, HEADER3, VERTICES, NORMALS, TRIANGLES, SHADE_IDX, 0x28, 0x29, 0x2A, 0x30, MATERIAL_PASS, 0x0C}
 QUANT = 1e-3
 
 
@@ -74,7 +75,10 @@ class Cylinder:
         out = p.copy()
         n = max(len(self.theta), 3)
         c = np.sqrt(n * np.sin(2 * np.pi / n) / (2 * np.pi)) if n < 6 else 1.0  # same area as the polygon
-        f = np.where(inside, np.where(np.isnan(k), 1, k) * c, 1.0)
+        kk = np.where(np.isnan(k), 1, k) * c
+        # full push on the prism side, fading out towards the axis so painted hubs/caps keep their shape
+        rel = np.clip(r / np.maximum(rpoly, 1e-9), 0, 1)
+        f = np.where(inside, 1 + (kk - 1) * rel ** 6, 1.0)
         radial = p - self.origin - np.outer((p - self.origin) @ self.axis, self.axis)
         out += radial * (f - 1)[:, None]
         return out, inside
@@ -84,7 +88,7 @@ class Cylinder:
         return np.interp(z, zs, rs)
 
 
-def find_cylinders(P, T, smooth_angle=50.0, min_faces=5, barrel=False):
+def find_cylinders(P, T, smooth_angle=62.0, min_faces=5, barrel=False):
     """Return list of (Cylinder, face mask) for the mesh."""
     _, pid = np.unique(np.round(P / QUANT).astype(np.int64), axis=0, return_inverse=True)
     pid = pid.reshape(-1)
@@ -113,7 +117,7 @@ def find_cylinders(P, T, smooth_angle=50.0, min_faces=5, barrel=False):
         for i in range(len(fs)):
             for j in range(i + 1, len(fs)):
                 d = n[fs[i]] @ n[fs[j]]
-                if cosl <= d < 0.9999:  # smooth but not coplanar
+                if d >= cosl:  # smooth or coplanar (flat regions are rejected later by the ring test)
                     parent[find(fs[i])] = find(fs[j])
     groups = {}
     if barrel:
@@ -148,6 +152,8 @@ def find_cylinders(P, T, smooth_angle=50.0, min_faces=5, barrel=False):
         origin = sol[0] * b0 + sol[1] * b1 + (V @ axis).mean() * axis
         cyl = Cylinder(axis, origin, [], (0, 0), (b0, b1))
         th, r, z = cyl.local(V)
+        if not barrel and (r.max() - r.min()) > 0.15 * r.max():
+            continue  # points not on one circle (e.g. a track loop): not a cylinder
         # corner angles: cluster vertex angles (prism edges)
         ths = np.sort(th)
         clusters = [[ths[0]]]
@@ -225,17 +231,121 @@ def rebuild_mesh(md, level):
     newT = (small[None] + (np.arange(len(T)) * G)[:, None, None]).reshape(-1, 3)
     parent = np.repeat(np.arange(len(T)), len(small))
     # weld identical vertices (same pos/normal/uv) to keep the count sane
-    return dict(P=newP, N=newN, T=newT, parent=parent, bary=bary, G=G, src_tri=src_tri), len(cyls)
+    vsrc = T[src_tri]
+    vw = np.tile(bary, (len(T), 1))
+    return dict(P=newP, N=newN, T=newT, parent=parent, vsrc=vsrc, vw=vw), len(cyls)
 
 
-def interp_vertex_array(arr, T, bary):
-    """Per-vertex array (V,k) -> per-new-vertex values."""
-    return np.einsum('gk,tkc->tgc', bary, arr[T].astype(np.float64)).reshape(-1, arr.shape[1])
+def identity(md):
+    n = len(md.P)
+    return dict(P=md.P.copy(), N=md.N.copy(), T=md.T.copy(), parent=np.arange(len(md.T)),
+                vsrc=np.repeat(np.arange(n)[:, None], 3, 1), vw=np.tile([1.0, 0, 0], (n, 1)))
+
+
+def barycentric(q, a, b, c):
+    v0, v1, v2 = b - a, c - a, q - a
+    d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1
+    den = d00 * d11 - d01 * d01
+    if abs(den) < 1e-12:
+        return np.array([1.0, 0, 0])
+    v = (d11 * d20 - d01 * d21) / den
+    w = (d00 * d21 - d01 * d20) / den
+    return np.array([1 - v - w, v, w])
+
+
+def add_bevels(r, width, min_angle=30.0, max_angle=120.0, min_len=0.0):
+    """Add a thin bevel strip along every convex hard edge.
+
+    The strip lies in the plane through the edge whose normal is the average of the two face
+    normals, extending `width` to both sides. That plane only touches the solid along the edge,
+    so the strip sits just outside both faces: no z-fighting and no change to the faces themselves.
+    Lit with the averaged normal it reads like a chamfer catching the light.
+    Returns the number of bevelled edges."""
+    P, N, T = r['P'], r['N'], r['T']
+    _, pid = np.unique(np.round(P / QUANT).astype(np.int64), axis=0, return_inverse=True)
+    pid = pid.reshape(-1)
+    a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
+    cross = np.cross(b - a, c - a)
+    area = np.linalg.norm(cross, axis=1)
+    fn = unit(cross)
+    edges = {}
+    for t in range(len(T)):
+        if area[t] < 1e-9:
+            continue
+        for k in range(3):
+            i, j = T[t, k], T[t, (k + 1) % 3]
+            key = tuple(sorted((pid[i], pid[j])))
+            edges.setdefault(key, []).append((t, i, j, T[t, (k + 2) % 3]))
+    cmin, cmax = np.cos(np.radians(min_angle)), np.cos(np.radians(max_angle))
+    newP, newN, newT, par, vs, vw = [], [], [], [], [], []
+    base = len(P)
+    for key, uses in edges.items():
+        if len(uses) != 2:
+            continue
+        (tA, iA, jA, kA), (tB, iB, jB, kB) = uses
+        nA, nB = fn[tA], fn[tB]
+        cosang = nA @ nB
+        if not (cmax <= cosang <= cmin):
+            continue
+        pa, pb = P[iA], P[jA]
+        if np.linalg.norm(pb - pa) < max(min_len, 4 * width):
+            continue
+        if nA @ (P[kB] - pa) > -1e-6 * np.linalg.norm(P[kB] - pa) - 1e-9:
+            continue  # concave (or flat) edge
+        nb = unit(nA + nB)
+        d = unit(pb - pa)
+        t = unit(np.cross(d, nb))
+        uA = (P[kA] - pa) - ((P[kA] - pa) @ d) * d
+        sideA = 1.0 if t @ uA > 0 else -1.0
+        # the corners of face B in the same order (B's i/j are swapped relative to A's)
+        jB_at_pa = iB if pid[iB] == pid[iA] else jB
+        jB_at_pb = jB if jB_at_pa == iB else iB
+        if np.allclose(N[iA], N[jB_at_pa], atol=0.05) and np.allclose(N[jA], N[jB_at_pb], atol=0.05):
+            continue  # authored as a smooth edge (shared normals): bevelling would facet it
+        for sgn, (ia, ib), tri in ((sideA, (iA, jA), tA), (-sideA, (jB_at_pa, jB_at_pb), tB)):
+            o = base + len(newP)
+            for src in (ia, ib):
+                newP.append(P[src]); newN.append(nb); vs.append(r['vsrc'][src]); vw.append(r['vw'][src])
+            # inward direction on this face: texture for the strip's outer edge is taken `width`
+            # inside the face, so the strip mirrors the neighbouring texture instead of smearing
+            # the single texel row along the edge
+            fc = T[tri]
+            corner3 = fc[[x not in (ia, ib) for x in fc]][0]
+            inward = (P[corner3] - P[ia]) - ((P[corner3] - P[ia]) @ d) * d
+            inward = unit(inward)
+            for src in (ia, ib):
+                newP.append(P[src] + sgn * width * t); newN.append(nb)
+                q = P[src] + inward * width
+                w3 = barycentric(q, P[fc[0]], P[fc[1]], P[fc[2]])
+                src_ids = r['vsrc'][fc].reshape(-1)                  # 3 corners x K sources
+                src_w = (r['vw'][fc] * w3[:, None]).reshape(-1)
+                vs.append(src_ids); vw.append(src_w)
+            quad = [(o, o + 1, o + 3), (o, o + 3, o + 2)]
+            for q in quad:
+                q0, q1, q2 = (np.array(newP[x - base]) for x in q)
+                if np.cross(q1 - q0, q2 - q0) @ nb < 0:
+                    q = (q[0], q[2], q[1])
+                newT.append(q); par.append(r['parent'][tri])
+    if not newT:
+        return 0
+    r['P'] = np.vstack([P, newP]); r['N'] = np.vstack([N, newN]); r['T'] = np.vstack([T, newT])
+    r['parent'] = np.r_[r['parent'], par]
+    K = max(r['vsrc'].shape[1], max(len(x) for x in vs))
+    def pad(rows, fill):
+        return np.array([np.r_[x, np.full(K - len(x), fill)] for x in rows])
+    r['vsrc'] = np.vstack([pad(list(r['vsrc']), 0).astype(np.int64), pad(vs, 0).astype(np.int64)])
+    r['vw'] = np.vstack([pad(list(r['vw']), 0.0), pad(vw, 0.0)])
+    return len(newT) // 4
+
+
+def interp_vertex_array(arr, r):
+    """Per-vertex array (V,k) -> per-new-vertex values (weighted sum of up to 3 source vertices)."""
+    return np.einsum('vk,vkc->vc', r['vw'], arr[r['vsrc']].astype(np.float64))
 
 
 def write_mesh(md, r):
     data = md.data
-    P, N, T, parent, bary = r['P'], r['N'], r['T'], r['parent'], r['bary']
+    P, N, T, parent = r['P'], r['N'], r['T'], r['parent']
     nv, nt = len(P), len(T)
     out = []
     for cid, cb, ce, sub in md.chunks:
@@ -268,13 +378,12 @@ def write_mesh(md, r):
             for c2, b2, e2, s2 in w3d._chunks(data, cb, ce):
                 body = data[b2:e2]
                 if c2 in (VMAT_IDS,) and len(body) > 4:
-                    ids = np.frombuffer(body, '<u4')[md.T]  # per vertex -> take nearest corner
-                    body = np.repeat(ids[:, 0], r['G']).astype('<u4').tobytes()
+                    body = np.frombuffer(body, '<u4')[r['vsrc'][:, 0]].astype('<u4').tobytes()
                 elif c2 in (SHADER_IDS,) and len(body) > 4:
                     body = np.frombuffer(body, '<u4')[parent].astype('<u4').tobytes()
                 elif c2 == DCG:
                     rgba = np.frombuffer(body, 'u1').reshape(-1, 4)
-                    body = np.clip(np.round(interp_vertex_array(rgba, md.T, bary)), 0, 255).astype('u1').tobytes()
+                    body = np.clip(np.round(interp_vertex_array(rgba, r)), 0, 255).astype('u1').tobytes()
                 elif c2 == TEX_STAGE:
                     sp = []
                     for c3, b3, e3, s3 in w3d._chunks(data, b2, e2):
@@ -283,28 +392,50 @@ def write_mesh(md, r):
                             b = np.frombuffer(b, '<u4')[parent].astype('<u4').tobytes()
                         elif c3 == STAGE_UV:
                             uv = np.frombuffer(b, '<f4').reshape(-1, 2)
-                            b = interp_vertex_array(uv, md.T, bary).astype('<f4').tobytes()
+                            b = interp_vertex_array(uv, r).astype('<f4').tobytes()
                         sp.append(chunk(c3, b, s3))
                     body = b''.join(sp)
                 parts.append(chunk(c2, body, s2))
             out.append(chunk(cid, b''.join(parts), True))
+        elif cid == AABTREE:
+            continue  # its polygon indices no longer match
         else:
             out.append(chunk(cid, data[cb:ce], sub))
     return chunk(0x00, b''.join(out), True)
 
 
-def bake_file(data, level):
+def model_radius(data):
+    pts = []
+    bones, _, mats = mesh_bones(data)
+    for cid, cb, ce, _ in w3d._chunks(data, 0, len(data)):
+        if cid == 0x00:
+            m = MeshInfo(data, cb, ce)
+            if m.positions is not None and m.reason is None:
+                M = mats[bones.get(m.name.upper(), 0)] if mats else np.eye(4)
+                pts.append((M[:3, :3] @ m.positions.T).T + M[:3, 3])
+    if not pts:
+        return 0.0
+    p = np.concatenate(pts)
+    return float(np.linalg.norm(p.max(0) - p.min(0)) / 2)
+
+
+def bake_file(data, level, bevel=0.0, cylinders=True):
+    """bevel: strip width as a fraction of the model radius (0 = off)."""
     out, stats = [], []
+    width = bevel * model_radius(data) if bevel else 0.0
     for cid, cb, ce, sub in w3d._chunks(data, 0, len(data)):
         if cid == 0x00:
             md = MeshData(data, cb, ce)
-            geom = md.attrs & 0x00FF0000
-            if geom == 0 and not md.unsupported and len(md.T):
-                r, ncyl = rebuild_mesh(md, level)
-                if r is not None:
+            info = MeshInfo(data, cb, ce)
+            if info.reason is None and not info.cutout and not md.unsupported and len(md.T):
+                tread = w3d._cstr(md.header[8:24]).upper().startswith('TREAD')  # scrolling track textures
+                r, ncyl = rebuild_mesh(md, level) if cylinders and not tread else (None, 0)
+                r = r or identity(md)
+                nbev = add_bevels(r, width) if width > 0 and not tread else 0
+                if ncyl or nbev:
                     out.append(write_mesh(md, r))
                     name = w3d._cstr(md.header[8:24])
-                    stats.append(f'{name}: {ncyl} cyl, {len(md.T)}->{len(r["T"])} tris')
+                    stats.append(f'{name}: {ncyl} cyl, {nbev} bevels, {len(md.T)}->{len(r["T"])} tris')
                     continue
         out.append(data[cb - 8:ce])
     return (b''.join(out) if stats else None), stats
@@ -315,11 +446,13 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--filter', required=True)
     ap.add_argument('--level', type=int, default=4)
+    ap.add_argument('--bevel', type=float, default=0.0, help='bevel width as fraction of model radius, e.g. 0.012')
+    ap.add_argument('--no-cylinders', action='store_true')
     args = ap.parse_args()
     for arch, name, off, size in model_entries(args.filter):
         with open(arch, 'rb') as f:
             f.seek(off); data = f.read(size)
-        new, stats = bake_file(data, args.level)
+        new, stats = bake_file(data, args.level, args.bevel, not args.no_cylinders)
         print(name, '; '.join(stats) if stats else 'no cylinders')
         if new:
             dst = os.path.join(args.out, name.replace('\\', '/'))
