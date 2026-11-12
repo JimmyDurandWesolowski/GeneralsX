@@ -11,6 +11,9 @@ import numpy as np
 
 # Chunk IDs (w3d_file.h)
 MESH, VERTICES, VERTEX_NORMALS, MESH_HEADER3, TRIANGLES = 0x00, 0x02, 0x03, 0x1F, 0x20
+VERTEX_INFLUENCES = 0x0E
+ANIMATION, ANIMATION_HEADER, ANIMATION_CHANNEL, BIT_CHANNEL = 0x200, 0x201, 0x202, 0x203
+COMPRESSED_ANIMATION, COMPRESSED_ANIMATION_HEADER, COMPRESSED_ANIMATION_CHANNEL, COMPRESSED_BIT_CHANNEL = 0x280, 0x281, 0x282, 0x283
 TEXTURES, TEXTURE, TEXTURE_NAME = 0x30, 0x31, 0x32
 MATERIAL_PASS, TEXTURE_STAGE, TEXTURE_IDS, STAGE_TEXCOORDS = 0x38, 0x48, 0x49, 0x4A
 HIERARCHY, HIERARCHY_HEADER, PIVOTS = 0x100, 0x101, 0x102
@@ -44,6 +47,7 @@ class Mesh:
     triangles: np.ndarray     # (T,3) uint32
     texture: str = None       # first texture of the first pass/stage
     colors: np.ndarray = None  # (V,3) float per-vertex colour (DCG of the first pass), None if absent
+    influences: np.ndarray = None  # (V,) bone index per vertex for skins (vertices are in that bone's space)
 
     @property
     def hidden(self):
@@ -68,16 +72,39 @@ class Model:
     meshes: dict = field(default_factory=dict)     # name.upper() -> Mesh
     pivots: list = field(default_factory=list)
     bindings: list = field(default_factory=list)   # (bone_index, mesh name) from the top LOD
+    hierarchy_name: str = None                     # skeleton named by the HLOD (may live in another file)
+    animations: dict = field(default_factory=dict)  # name.upper() -> Animation found in the same file
 
-    def bone_matrices(self):
-        """World matrix of every pivot (4x4), parent first."""
+    def use_hierarchy(self, other):
+        """Take the pivots of a skeleton loaded from a separate file (infantry: X_SKN uses X_SKL)."""
+        if other is not None and other.pivots:
+            self.pivots = other.pivots
+
+    def bone_matrices(self, anim=None, frame=0.0, extra=None):
+        """World matrix of every pivot (4x4), parent first, like HTreeClass::Anim_Update:
+        parent * base * translate(anim) * rotate(anim) * extra[i] (extra = procedural wheel/turret spin)."""
         mats = []
-        for p in self.pivots:
+        for i, p in enumerate(self.pivots):
             local = np.eye(4, dtype=np.float32)
             local[:3, :3] = _quat_to_matrix(p.rotation)
             local[:3, 3] = p.translation
+            if anim is not None and i > 0:
+                t, q = anim.sample(i, frame)
+                m = np.eye(4, dtype=np.float32)
+                m[:3, :3] = _quat_to_matrix(q)
+                m[:3, 3] = t
+                local = local @ m
+            if extra and i in extra:
+                local = local @ extra[i]
             mats.append(local if p.parent >= len(mats) or p.parent == 0xFFFFFFFF else mats[p.parent] @ local)
         return mats
+
+    def bone_index(self, name):
+        name = name.upper()
+        for i, p in enumerate(self.pivots):
+            if p.name.upper() == name:
+                return i
+        return -1
 
     def parts(self):
         """Yield (Mesh, 4x4 world matrix) for every visible rigid mesh of the top LOD."""
@@ -101,6 +128,7 @@ def _quat_to_matrix(q):
 
 def _read_mesh(data, start, end):
     attrs, name, positions, normals, tris, uvs, tex_names, tex_ids, colors = 0, '?', None, None, None, None, [], None, None
+    influences = None
     for cid, b, e, sub in _chunks(data, start, end):
         if cid == MESH_HEADER3:
             attrs = struct.unpack_from('<I', data, b + 4)[0]
@@ -108,6 +136,8 @@ def _read_mesh(data, start, end):
             name = f"{container}.{mesh}" if container else mesh
         elif cid == VERTICES:
             positions = np.frombuffer(data, '<f4', (e - b) // 4, b).reshape(-1, 3)
+        elif cid == VERTEX_INFLUENCES:
+            influences = np.frombuffer(data, '<u2', (e - b) // 2, b).reshape(-1, 4)[:, 0].astype(np.int32)
         elif cid == VERTEX_NORMALS:
             normals = np.frombuffer(data, '<f4', (e - b) // 4, b).reshape(-1, 3)
         elif cid == TRIANGLES:
@@ -138,7 +168,8 @@ def _read_mesh(data, start, end):
     if normals is None:
         normals = np.zeros_like(positions)
     return Mesh(name, attrs, positions.astype(np.float32), normals.astype(np.float32),
-                None if uvs is None else uvs.astype(np.float32), tris, texture, colors)
+                None if uvs is None else uvs.astype(np.float32), tris, texture, colors,
+                influences if influences is not None and len(influences) == len(positions) else None)
 
 
 def load(data, name='model'):
@@ -157,11 +188,131 @@ def load(data, name='model'):
                         t = np.array(struct.unpack_from('<3f', data, o + 20), np.float32)
                         q = np.array(struct.unpack_from('<4f', data, o + 44), np.float32)
                         model.pivots.append(Pivot(pname, parent, t, q))
+        elif cid in (ANIMATION, COMPRESSED_ANIMATION):
+            anim = Animation.parse(data, b, e, cid == COMPRESSED_ANIMATION)
+            if anim:
+                model.animations[anim.name.upper()] = anim
         elif cid == HLOD:
             for c2, b2, e2, _ in _chunks(data, b, e):
+                if c2 == HLOD_HEADER:
+                    model.hierarchy_name = _cstr(data[b2 + 24:b2 + 40]) or None
                 if c2 == HLOD_LOD_ARRAY and not model.bindings:  # first array = highest LOD
                     for c3, b3, e3, _ in _chunks(data, b2, e2):
                         if c3 == HLOD_SUB_OBJECT:
                             bone, = struct.unpack_from('<I', data, b3)
                             model.bindings.append((bone, _cstr(data[b3 + 4:b3 + 36])))
     return model
+
+
+# Animation channel types (w3d_file.h): X, Y, Z translation, XR, YR, ZR (unused), Q quaternion
+CH_X, CH_Y, CH_Z, CH_Q = 0, 1, 2, 6
+TIMECODED_BINARY = 0x80000000
+
+
+class Animation:
+    """Hierarchy animation (W3D_CHUNK_ANIMATION or timecoded W3D_CHUNK_COMPRESSED_ANIMATION).
+
+    Channels are resolved per frame into dense arrays: trans[frame, pivot, 3], quat[frame, pivot, 4],
+    vis[frame, pivot]; missing data = identity / visible, like MotionChannelClass::set_identity.
+    """
+
+    def __init__(self, name, hierarchy, frames, rate, pivots):
+        self.name, self.hierarchy, self.frames, self.rate = name, hierarchy, max(frames, 1), max(rate, 1)
+        self.trans = np.zeros((self.frames, pivots, 3), np.float32)
+        self.quat = np.zeros((self.frames, pivots, 4), np.float32)
+        self.quat[..., 3] = 1
+        self.vis = np.ones((self.frames, pivots), bool)
+
+    @property
+    def duration(self):
+        return self.frames / self.rate
+
+    def sample(self, pivot, frame):
+        f = int(frame) % self.frames
+        if pivot >= self.trans.shape[1]:
+            return np.zeros(3, np.float32), np.array([0, 0, 0, 1], np.float32)
+        return self.trans[f, pivot], self.quat[f, pivot]
+
+    def visible(self, pivot, frame):
+        return pivot >= self.vis.shape[1] or bool(self.vis[int(frame) % self.frames, pivot])
+
+    @staticmethod
+    def parse(data, start, end, compressed):
+        chans = list(_chunks(data, start, end))
+        hdr = [c for c in chans if c[0] in (ANIMATION_HEADER, COMPRESSED_ANIMATION_HEADER)]
+        if not hdr:
+            return None
+        hb = hdr[0][1]
+        name, hname = _cstr(data[hb + 4:hb + 20]), _cstr(data[hb + 20:hb + 36])
+        frames, = struct.unpack_from('<I', data, hb + 36)
+        if compressed:
+            rate, flavor = struct.unpack_from('<HH', data, hb + 40)
+            if flavor != 0:
+                return None   # adaptive-delta flavour is not used by the Zero Hour assets
+        else:
+            rate, = struct.unpack_from('<I', data, hb + 40)
+        pivots = 1
+        for cid, b, e, _ in chans:
+            if cid == ANIMATION_CHANNEL or cid == BIT_CHANNEL:
+                pivots = max(pivots, struct.unpack_from('<H', data, b + (8 if cid == ANIMATION_CHANNEL else 6))[0] + 1)
+            elif cid in (COMPRESSED_ANIMATION_CHANNEL, COMPRESSED_BIT_CHANNEL):
+                pivots = max(pivots, struct.unpack_from('<H', data, b + 4)[0] + 1)
+        anim = Animation(name, hname, frames, rate, pivots)
+        all_f = np.arange(anim.frames)
+        for cid, b, e, _ in chans:
+            if cid == ANIMATION_CHANNEL:
+                first, last, vlen, kind, piv = struct.unpack_from('<5H', data, b)
+                n = (last - first + 1) * vlen
+                vals = np.frombuffer(data, '<f4', min(n, (e - b - 12) // 4), b + 12).reshape(-1, vlen)
+                fr = np.arange(first, first + len(vals))
+                ok = fr < anim.frames
+                anim._set(kind, piv, fr[ok], vals[ok])
+            elif cid == BIT_CHANNEL:
+                first, last, kind, piv = struct.unpack_from('<4H', data, b)
+                default = data[b + 8]
+                anim.vis[:, piv] = bool(default)
+                if kind == 0:
+                    nbits = last - first + 1
+                    bits = np.unpackbits(np.frombuffer(data, 'u1', (nbits + 7) // 8, b + 9), bitorder='little')[:nbits]
+                    fr = np.arange(first, first + nbits)
+                    ok = fr < anim.frames
+                    anim.vis[fr[ok], piv] = bits[ok].astype(bool)
+            elif cid == COMPRESSED_ANIMATION_CHANNEL:
+                ntc, piv, vlen, kind = struct.unpack_from('<IHBB', data, b)
+                raw = np.frombuffer(data, '<u4', ntc * (vlen + 1), b + 8).reshape(ntc, vlen + 1)
+                times = (raw[:, 0] & ~np.uint32(TIMECODED_BINARY)).astype(np.int64)
+                binary = (raw[:, 0] & TIMECODED_BINARY) != 0
+                vals = raw[:, 1:].copy().view('<f4')
+                # TimeCodedMotionChannelClass::Get_Vector: key before the frame, lerp/slerp to the next unless it is binary
+                idx = np.clip(np.searchsorted(times, all_f, 'right') - 1, 0, ntc - 1)
+                nxt = np.minimum(idx + 1, ntc - 1)
+                span = np.maximum(times[nxt] - times[idx], 1)
+                t = np.clip((all_f - times[idx]) / span, 0, 1)
+                t[(nxt == idx) | binary[nxt]] = 0
+                if kind == CH_Q:
+                    out = _slerp(vals[idx], vals[nxt], t)
+                else:
+                    out = vals[idx] * (1 - t[:, None]) + vals[nxt] * t[:, None]
+                anim._set(kind, piv, all_f, out)
+            elif cid == COMPRESSED_BIT_CHANNEL:
+                ntc, piv, kind, default = struct.unpack_from('<IHBB', data, b)
+                raw = np.frombuffer(data, '<u4', ntc, b + 8)
+                times = (raw & ~np.uint32(TIMECODED_BINARY)).astype(np.int64)
+                state = (raw & TIMECODED_BINARY) != 0
+                idx = np.searchsorted(times, all_f, 'right') - 1
+                anim.vis[:, piv] = np.where(idx >= 0, state[np.maximum(idx, 0)], bool(default))
+        return anim
+
+    def _set(self, kind, piv, frames, vals):
+        if kind in (CH_X, CH_Y, CH_Z):
+            self.trans[frames, piv, kind] = vals[:, 0]
+        elif kind == CH_Q and vals.shape[1] == 4:
+            self.quat[frames, piv] = vals
+
+
+def _slerp(a, b, t):
+    d = np.sum(a * b, 1)
+    b = np.where(d[:, None] < 0, -b, b)
+    d = np.abs(d)
+    out = a * (1 - t[:, None]) + b * t[:, None]   # nlerp: indistinguishable at 30 fps key spacing
+    return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)

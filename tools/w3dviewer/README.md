@@ -15,7 +15,30 @@ Interactive keys: mouse drag = orbit, wheel = zoom, M = smooth-only / smooth+PN,
 [ ] = smooth angle, W = wireframe, V = per-vertex lighting, S = screenshot, Q = quit.
 
 Files: `w3d.py` (W3D reader), `assets.py` (.big lookup), `pn.py` (auto-smooth + PN), `render.py`
-(OpenGL), `lighting.py` (shadow maps, sky occlusion, tone mapping), `viewer.py` (CLI). Limitations: skinned meshes (infantry) and animations are skipped.
+(OpenGL), `lighting.py` (shadow maps, sky occlusion, tone mapping), `viewer.py` (CLI). This comparison viewer
+skips skinned meshes and animations; the unit viewer below handles both.
+
+## Unit viewer (any unit, health states, animations)
+
+    .venv/bin/python unitviewer.py                                   # browser window
+    .venv/bin/python unitviewer.py --unit AmericaInfantryRanger --health REALLYDAMAGED --flags MOVING
+    .venv/bin/python unitviewer.py sheet GLAVehicleScudLauncher      # PNG grid: health x idle/moving/attacking
+    .venv/bin/python unitviewer.py shot AmericaTankCrusader --flags MOVING --time 0.5 --turret
+
+Lists all 1,682 objects of INIZH.big by INI name, filtered by type/side/search. Per unit: health (full,
+damaged, badly damaged, rubble), any condition the INI defines (attacking, firing, dying, cheering...),
+an always-available Moving toggle, turret sweep, animation clip/frame/speed, team colour, wireframe and
+a "Visual mods" switch that loads ModelAOGeo.big + SharpMips.big. Mouse drag orbits, wheel zooms,
+S saves a screenshot to ~/GeneralsX/Mods/viewer-output/units/.
+
+What follows the engine source: condition-state parsing and inheritance (W3DModelDraw), state choice
+(SparseMatchFinder: most matching flags, then fewest extra), ordered Hide/ShowSubObject, animation
+channels incl. timecoded compressed ones and visibility bits (HTreeClass::Anim_Update), tire bones spun
+with Rotate_Y (W3DTruckDraw), TREADSL/R UV scrolling (W3DTankDraw), ZHCA_ team colour through
+texture alpha (W3DAssetManager). Skins are deformed on the CPU. Not done: particle effects, transition
+animations between states, aircraft/projectile special draws, upgrade sub-objects added by other modules.
+Files: `unitdb.py` (INI catalogue), `posed.py` (bones, skins, procedural motion), `unitviewer.py` (UI,
+imgui + glfw); `w3d.py` reads skins (VERTEX_INFLUENCES), HLOD skeleton names and animations.
 
 ## Game mods built from these tools (2026-11-12)
 

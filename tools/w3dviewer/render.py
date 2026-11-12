@@ -12,13 +12,14 @@ uniform vec3 light_dir;
 uniform bool vertex_lighting;
 uniform float z_bias;
 uniform bool use_colors;
+uniform vec2 uv_offset;
 in vec3 in_pos; in vec3 in_normal; in vec2 in_uv; in vec3 in_color;
 out vec3 v_normal; out vec2 v_uv; out float v_light; out vec3 v_color;
 void main() {
     gl_Position = mvp * vec4(in_pos, 1.0);
     gl_Position.z -= z_bias * gl_Position.w;
     v_normal = mat3(model) * in_normal;
-    v_uv = in_uv;
+    v_uv = in_uv + uv_offset;
     v_color = use_colors ? in_color : vec3(1.0);
     v_light = max(dot(normalize(v_normal), -light_dir), 0.0);   // used for per-vertex (game-like) mode
 }
@@ -31,11 +32,14 @@ uniform bool vertex_lighting;
 uniform vec3 light_dir;
 uniform vec3 tint;
 uniform vec4 flat_color;
+uniform bool house_alpha;   // ZHCA_ textures: team colour shows through (1 - alpha), W3DAssetManager remapAlphaTexture32Bit
+uniform vec3 house_color;
 in vec3 v_normal; in vec2 v_uv; in float v_light; in vec3 v_color;
 out vec4 color;
 void main() {
     if (flat_color.a > 0.0) { color = flat_color; return; }
     vec4 base = has_tex ? texture(tex, v_uv) : vec4(0.7, 0.7, 0.7, 1.0);
+    if (house_alpha) { base.rgb = mix(base.rgb, house_color, 1.0 - base.a); base.a = 1.0; }
     if (base.a < 0.4) discard;
     float diffuse = vertex_lighting ? v_light : max(dot(normalize(v_normal), -light_dir), 0.0);
     vec3 lit = base.rgb * tint * v_color * (0.35 + 0.85 * diffuse);   // vertex colour scales ambient+diffuse like D3DMCS_COLOR1
@@ -44,6 +48,25 @@ void main() {
 """
 
 TEAM_COLOR = (0.25, 0.45, 1.0)   # blue team, like a USA player
+
+
+def is_house_color(mesh):
+    return 'HOUSECOLOR' in mesh.name.split('.')[-1].upper() or (mesh.texture or '').lower().startswith('housecolor')
+
+
+def upload_texture(ctx, assets, name):
+    """GPU texture for a W3D texture name (None if missing), with the game's own mip chain when it has one."""
+    img = assets.texture(name)
+    if img is None:
+        return None
+    # W3D stores v with 0 at the image bottom (OpenGL style), so the first uploaded row must be the bottom one
+    tex = ctx.texture(img.size, 4, img.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes())
+    tex.build_mipmaps(); tex.anisotropy = 16.0
+    levels = assets.texture_levels(name)
+    if levels and levels[0].shape[:2] == (img.size[1], img.size[0]):
+        for i, lv in enumerate(levels[1:], 1):
+            tex.write(np.ascontiguousarray(lv[::-1]).tobytes(), level=i)
+    return tex
 
 
 def look_at(eye, target, up=(0, 0, 1)):
@@ -107,17 +130,8 @@ class GpuModel:
             data = np.hstack([pos, nrm, uv, col]).astype('f4')
             vbo = ctx.buffer(data.tobytes())
             ibo = ctx.buffer(tris.astype('u4').tobytes())
-            img = assets.texture(mesh.texture)
-            tex = None
-            if img is not None:
-                # W3D stores v with 0 at the image bottom (OpenGL style), so the first uploaded row must be the bottom one
-                tex = ctx.texture(img.size, 4, img.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes())
-                tex.build_mipmaps(); tex.anisotropy = 16.0
-                levels = assets.texture_levels(mesh.texture)   # use the game's own mip chain when there is one
-                if levels and levels[0].shape[:2] == (img.size[1], img.size[0]):
-                    for i, lv in enumerate(levels[1:], 1):
-                        tex.write(np.ascontiguousarray(lv[::-1]).tobytes(), level=i)
-            tint = TEAM_COLOR if 'HOUSECOLOR' in short or (mesh.texture or '').lower().startswith('housecolor') else (1, 1, 1)
+            tex = upload_texture(ctx, assets, mesh.texture)
+            tint = TEAM_COLOR if is_house_color(mesh) else (1, 1, 1)
             self.parts.append(Part(vbo, ibo, tex, M.astype('f4'), tint))
         self.min, self.max = np.min(mins, 0), np.max(maxs, 0)
         self.center = (self.min + self.max) / 2
@@ -134,6 +148,8 @@ class GpuModel:
             prog['model'].write(M.T.copy().tobytes())
             prog['tint'].value = tint
             prog['has_tex'].value = tex is not None
+            if 'house_alpha' in prog:
+                prog['house_alpha'].value = False
             if tex is not None:
                 tex.use(0)
             prog['flat_color'].value = (0, 0, 0, 0)
