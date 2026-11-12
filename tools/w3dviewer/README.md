@@ -61,3 +61,11 @@ imgui + glfw); `w3d.py` reads skins (VERTEX_INFLUENCES), HLOD skeleton names and
   strips on convex edges the artist made hard (smooth-shaded edges and TREAD meshes are skipped).
   Output is re-baked with aobake and merged into ModelAOGeo.big (`GX_MODS="geo mips"`).
       .venv/bin/python geobake.py --out ~/GeneralsX/Mods/build/geo --filter '^(avcrusader|nvbtmstr)' --bevel 0.012
+
+- Tracks and wheels (`geobake.py --tracks [--wheels-only]`): TREADS* strips get Bezier fillets at
+  every bend (6 cuts per bend, texture mapping kept, also closed loops and twisted damaged tracks),
+  and the hull follows: hull vertices on a track corner move onto the curve and hull edges along the
+  track are cut at the same points (sealed seam). `--wheels-only` rounds only TIRE*/WHEEL* meshes.
+  Full rebuild of ModelAOGeo.big (pilot = full geometry, every other vehicle = tracks + wheels, AO
+  re-baked): `~/GeneralsX/tools/modbuild/build_geo.sh` (~10 min). Note: the in-game Crusader is
+  AVLeopard and the Scorpion UVLiteTank (AVCrusader is an unused file); both are in the pilot now.
