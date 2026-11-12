@@ -56,9 +56,9 @@ class ModelCache:
 
 
 class PosedPart:
-    def __init__(self, ctx, mesh, bone, tex, tint):
-        T = mesh.triangles
-        self.mesh, self.bone, self.tint = mesh, bone, tint
+    def __init__(self, ctx, mesh, bone, tex, tint, tris=None, nospin=False):
+        T = mesh.triangles if tris is None else tris
+        self.mesh, self.bone, self.tint, self.nospin = mesh, bone, tint, nospin
         self.short = mesh.name.split('.')[-1].upper()
         self.tread = -1 if self.short.startswith('TREADSR') else (1 if self.short.startswith('TREADS') else 0)
         self.pos = mesh.positions[T].reshape(-1, 3)
@@ -82,8 +82,9 @@ class PosedPart:
 
 
 class PosedModel:
-    def __init__(self, ctx, model, assets, show_fx=False, textures=None):
+    def __init__(self, ctx, model, assets, show_fx=False, textures=None, spin_bones=()):
         self.model, self.parts = model, []
+        spin = {model.bone_index(n) for n in spin_bones} - {-1}
         textures = {} if textures is None else textures
         bound = model.bindings or [(0, n) for n in model.meshes]
         for bone, name in bound:
@@ -97,7 +98,12 @@ class PosedModel:
             if key not in textures:
                 textures[key] = render.upload_texture(ctx, assets, mesh.texture)
             tint = render.TEAM_COLOR if render.is_house_color(mesh) else (1, 1, 1)
-            self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint))
+            stray = _stray_triangles(mesh) if bone in spin and mesh.influences is None else None
+            if stray is not None and stray.any():
+                self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint, mesh.triangles[~stray]))
+                self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint, mesh.triangles[stray], nospin=True))
+            else:
+                self.parts.append(PosedPart(ctx, mesh, bone, textures[key], tint))
         self.triangles = sum(len(p.pos) // 3 for p in self.parts)
         mats = self.matrices()
         pts = np.vstack([self.world_points(p, mats) for p in self.parts]) if self.parts else np.zeros((1, 3))
@@ -119,7 +125,7 @@ class PosedModel:
         return part.pos @ M[:3, :3].T + M[:3, 3]
 
     def draw(self, ctx, prog, view_proj, mats, anim=None, frame=0.0, hideshow=(), tread_uv=0.0,
-             wire=False, instance=None, use_colors=True):
+             wire=False, instance=None, use_colors=True, static_mats=None):
         hidden = {}
         for name, vis in hideshow:
             hidden[name] = not vis
@@ -135,7 +141,8 @@ class PosedModel:
                 part.skin(mats)
                 M = inst
             else:
-                M = inst @ (mats[part.bone] if part.bone < len(mats) else np.eye(4, dtype='f4'))
+                src = static_mats if part.nospin and static_mats is not None else mats
+                M = inst @ (src[part.bone] if part.bone < len(src) else np.eye(4, dtype='f4'))
             vao = part.gpu.vao(ctx, prog)
             prog['mvp'].write((view_proj @ M).T.astype('f4').copy().tobytes())
             prog['model'].write(M.T.astype('f4').copy().tobytes())
@@ -157,6 +164,18 @@ class PosedModel:
                 ctx.wireframe = False
         prog['uv_offset'].value = (0.0, 0.0)
         prog['house_alpha'].value = False
+
+
+def _stray_triangles(mesh):
+    """Triangles of a wheel mesh that lie wholly outside the wheel (asset slips, e.g. three roof
+    triangles in the Avenger's TIRE02). The wheel spins about the bone's Y axis, so the radius is
+    measured in X/Z; the wheel itself is taken as the inner 85% of vertices. Returns a bool mask."""
+    P, T = mesh.positions, mesh.triangles
+    r = np.linalg.norm(P[:, [0, 2]], axis=1)
+    if len(r) < 8:
+        return None
+    wheel = np.percentile(r, 85) * 1.25
+    return (r[T] > wheel).all(1)
 
 
 def anim_frame(anim, mode, t, speed=1.0):

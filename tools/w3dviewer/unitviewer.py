@@ -42,10 +42,10 @@ class Stage:
             st = d.pick(self.flags)
             if st is None or not st.model:
                 continue
-            key = (st.model.lower(), show_fx)
+            key = (st.model.lower(), show_fx, tuple(d.tires))
             if key not in gpu_cache:
                 m = cache.model(st.model)
-                gpu_cache[key] = posed.PosedModel(ctx, m, assets, show_fx, textures) if m is not None else None
+                gpu_cache[key] = posed.PosedModel(ctx, m, assets, show_fx, textures, d.tires) if m is not None else None
             pm = gpu_cache[key]
             if pm is None:
                 continue
@@ -71,8 +71,10 @@ class Stage:
             pm = it['model']
             extra = posed.procedural(pm.model, it['draw'], it['state'], t, moving, turret)
             mats = pm.matrices(anim, f, extra)
+            static = pm.matrices(anim, f, posed.procedural(pm.model, it['draw'], it['state'], t, False, turret)) if extra else mats
             tread = (t * it['draw'].tread_rate * 0.25) % 1.0 if moving and it['draw'].tread_rate else 0.0
-            pm.draw(ctx, prog, view_proj, mats, anim, f, it['state'].hideshow, tread, wire, use_colors=use_colors)
+            pm.draw(ctx, prog, view_proj, mats, anim, f, it['state'].hideshow, tread, wire, use_colors=use_colors,
+                    static_mats=static)
 
     def current_anim(self):
         if not self.main or not self.main['anims']:
