@@ -12,7 +12,7 @@ index 5858e1c6..5166fb53 100644
  	void updateShorelineTile(Int X, Int Y, Int Border, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
  	void recordShoreLineSortInfos();
 diff --git a/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h b/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h
-index 31761066..1cddb8ab 100644
+index 31761066..54677bee 100644
 --- a/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h
 +++ b/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h
 @@ -71,6 +71,7 @@ public:
@@ -23,6 +23,27 @@ index 31761066..1cddb8ab 100644
  		ST_MAX
  	};
  
+@@ -86,6 +87,8 @@ public:
+ 	static Int getShaderPasses(ShaderTypes shader);	///<rendering passes required for shader
+ 	static Int setShader(ShaderTypes shader, Int pass);	///<enable specific shader pass.
+ 	static Int setShroudTex(Int stage);	///<Set shroud in a texture stage.
++	// GeneralsX @feature Claude 13/11/2026 World xy -> cloud texture uv rows (dp4 with (x,y,z,1)), FALSE when clouds are off
++	static Bool getCloudWorldMapping(Vector4 &uRow, Vector4 &vRow);
+ 	static void resetShader(ShaderTypes shader);	///<make sure W3D2 gets restored to normal
+ 	///Specify all textures (up to 8) which can be accessed by the shaders.
+ 	static void setTexture(Int stage,TextureClass* texture) {m_Textures[stage]=texture;}
+diff --git a/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DTreeBuffer.h b/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DTreeBuffer.h
+index d5cca6c0..b86d5ba9 100644
+--- a/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DTreeBuffer.h
++++ b/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DTreeBuffer.h
+@@ -246,6 +246,7 @@ private:
+ 	DX8IndexBufferClass			*m_indexTree[MAX_BUFFERS];	///<indices defining a triangles for the tree drawing.
+ 	DWORD					m_dwTreePixelShader;	///<handle to D3D pixel shader
+ 	DWORD					m_dwTreeVertexShader;	///<handle to D3D vertex shader
++	DWORD					m_dwTreeCloudVertexShader;	///<GeneralsX: Trees.vso + cloud uv in oT2
+ 
+ 	Short		m_areaPartition[PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT];
+ 	Region2D m_bounds;
 diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp
 index 582b409f..75515a05 100644
 --- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp
@@ -40,7 +61,7 @@ index 582b409f..75515a05 100644
  {
  	return TheGlobalData->m_useCloudMap && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;
 diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp
-index 4927b40d..4d0387a3 100644
+index 4927b40d..0add03c9 100644
 --- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp
 +++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp
 @@ -72,6 +72,7 @@
@@ -87,7 +108,7 @@ index 4927b40d..4d0387a3 100644
  	*destMatrix = *curViewInverse * scale;
  
  	D3DXMATRIX offset;
-@@ -2263,6 +2279,68 @@ void CloudTextureShader::reset()
+@@ -2263,6 +2279,84 @@ void CloudTextureShader::reset()
  	DX8Wrapper::Set_DX8_Texture_Stage_State( m_stageOfSet, D3DTSS_ALPHAOP,   D3DTOP_DISABLE );
  }
  
@@ -145,6 +166,22 @@ index 4927b40d..4d0387a3 100644
 +	return TRUE;
 +}
 +
++// GeneralsX @feature Claude 13/11/2026 Same cloud projection as the terrain, for vertex shaders working in world space (trees)
++Bool W3DShaderManager::getCloudWorldMapping(Vector4 &uRow, Vector4 &vRow)
++{
++	const char *env = getenv("GX_CLOUD_OBJECTS");
++	if (env && env[0] == '0')
++		return FALSE;
++	if (!TheTerrainRenderObject || !TheGlobalData->m_useCloudMap || TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT || !TheTerrainRenderObject->getCloudTexture())
++		return FALSE;
++	D3DXMATRIX ident, m;
++	D3DXMatrixIdentity(&ident);
++	terrainShader2Stage.updateNoise1(&m, &ident, false);	// = scale * offset (row vectors)
++	uRow.Set(m._11, m._21, m._31, m._41);
++	vRow.Set(m._12, m._22, m._32, m._42);
++	return TRUE;
++}
++
 +void ObjectCloudShader::reset()
 +{
 +	DX8Wrapper::Set_Texture(m_stageOfSet,nullptr);
@@ -156,7 +193,7 @@ index 4927b40d..4d0387a3 100644
  /*===========================================================================================*/
  /*=========      Road Shaders	=========================================================*/
  /*===========================================================================================*/
-@@ -2617,6 +2695,7 @@ W3DShaderInterface **MasterShaderList[]=
+@@ -2617,6 +2711,7 @@ W3DShaderInterface **MasterShaderList[]=
  	MaskShaderList,
  	CloudShaderList,
  	FlatTerrainShaderList,
@@ -164,6 +201,130 @@ index 4927b40d..4d0387a3 100644
  	nullptr
  };
  
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp
+index 201e0929..b489452c 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTreeBuffer.cpp
+@@ -1070,6 +1070,7 @@ W3DTreeBuffer::W3DTreeBuffer()
+ 	}
+ 	m_treeTexture = nullptr;
+ 	m_dwTreeVertexShader = 0;
++	m_dwTreeCloudVertexShader = 0;
+ 	m_dwTreePixelShader = 0;
+ 	m_numModelShadows = 0;
+ 	m_numShadowTextures = 0;
+@@ -1116,6 +1117,10 @@ void W3DTreeBuffer::freeTreeBuffers()
+ 	if (m_dwTreeVertexShader)
+ 		DX8Wrapper::_Get_D3D_Device8()->DeleteVertexShader(m_dwTreeVertexShader);
+ 	m_dwTreeVertexShader = 0;
++
++	if (m_dwTreeCloudVertexShader)
++		DX8Wrapper::_Get_D3D_Device8()->DeleteVertexShader(m_dwTreeCloudVertexShader);
++	m_dwTreeCloudVertexShader = 0;
+ }
+ 
+ //=============================================================================
+@@ -1243,6 +1248,28 @@ void W3DTreeBuffer::allocateTreeBuffers()
+ 	if (FAILED(hr))
+ 		return;
+ 
++	// GeneralsX @feature Claude 13/11/2026 Cloud shadows on trees: stock Trees.vso (Shaders/Trees.nvv) assembled,
++	// plus  dp4 oT2.x, v0, c34  /  dp4 oT2.y, v0, c35  (world xy -> cloud uv, see getCloudWorldMapping).
++	static const DWORD s_treeCloudVS[] = {
++		0xfffe0101,
++		0x00000001, 0x800f0002, 0x90ef0001,							// mov r2, v1.wwzw
++		0x00000002, 0x800f0002, 0x90e40000, 0x81e40002,				// sub r2, v0, r2
++		0x00000001, 0xb0010000, 0x90e40001,							// mov a0.x, v1
++		0x00000001, 0x800f0000, 0xa0e42008,							// mov r0, c[a0.x+8]
++		0x00000004, 0x800f0001, 0x80ea0002, 0x80e40000, 0x90e40000,	// mad r1, r2.zzzw, r0, v0
++		0x00000014, 0xc00f0000, 0x80e40001, 0xa0e40004,				// m4x4 oPos, r1, c4
++		0x00000001, 0x800f0002, 0x90d50001,							// mov r2, v1.yyyw
++		0x00000005, 0xd00f0000, 0x90e40002, 0x80e40002,				// mul oD0, v2, r2
++		0x00000001, 0xe00f0000, 0x90e40007,							// mov oT0, v7
++		0x00000002, 0x800f0001, 0x90e40000, 0xa0e40020,				// add r1, v0, c32
++		0x00000005, 0xe00f0001, 0x80e40001, 0xa0e40021,				// mul oT1, r1, c33
++		0x00000009, 0xe0010002, 0x90e40000, 0xa0e40022,				// dp4 oT2.x, v0, c34
++		0x00000009, 0xe0020002, 0x90e40000, 0xa0e40023,				// dp4 oT2.y, v0, c35
++		0x0000ffff
++	};
++	if (FAILED(DX8Wrapper::_Get_D3D_Device8()->CreateVertexShader(&Declaration[0], s_treeCloudVS, &m_dwTreeCloudVertexShader, 0)))
++		m_dwTreeCloudVertexShader = 0;
++
+ 	hr = W3DShaderManager::LoadAndCreateD3DShader("shaders\\Trees.pso", &Declaration[0], 0, false, &m_dwTreePixelShader);
+ 	if (FAILED(hr))
+ 		return;
+@@ -1765,6 +1792,8 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
+ 	W3DShaderManager::setShroudTex(1);
+ 	DX8Wrapper::Apply_Render_State_Changes();
+ 
++	DWORD treeVS = m_dwTreeVertexShader;
++	Int cloudStage = -1;
+ 	if (m_dwTreeVertexShader) {
+ 		// GeneralsX @bugfix BenderAI 13/02/2026 Matrix4x4 for GLM compatibility (fighter19 pattern)
+ 		Matrix4x4 matProj, matView, matWorld;
+@@ -1810,7 +1839,18 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
+ 			DX8Wrapper::_Get_D3D_Device8()->SetVertexShaderConstant(  33, &offset,  1 );
+ 		}
+ 
+-		DX8Wrapper::Set_Vertex_Shader(m_dwTreeVertexShader);
++		// GeneralsX @feature Claude 13/11/2026 Cloud shadows on trees: extra texture stage fed by oT2
++		Vector4 cloudU, cloudV;
++		if (m_dwTreeCloudVertexShader && W3DShaderManager::getCloudWorldMapping(cloudU, cloudV)) {
++			DX8Wrapper::_Get_D3D_Device8()->SetVertexShaderConstant( 34, &cloudU, 1 );
++			DX8Wrapper::_Get_D3D_Device8()->SetVertexShaderConstant( 35, &cloudV, 1 );
++			treeVS = m_dwTreeCloudVertexShader;
++			cloudStage = shroud ? 2 : 1;
++			DX8Wrapper::Set_Texture(cloudStage, TheTerrainRenderObject->getCloudTexture());
++			DX8Wrapper::Apply_Render_State_Changes();
++		}
++
++		DX8Wrapper::Set_Vertex_Shader(treeVS);
+ #if 0
+ 		DX8Wrapper::Set_Pixel_Shader(m_dwTreePixelShader);
+ 		// a.c. 6/16 - allow switching between normal and 2X mode for terrain
+@@ -1835,14 +1875,38 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
+ 		// Render the waving grass
+ 		DX8Wrapper::Apply_Render_State_Changes();
+ 		if (m_dwTreeVertexShader) {
+-			DX8Wrapper::_Get_D3D_Device8()->SetVertexShader(m_dwTreeVertexShader);
+-			DX8Wrapper::_Get_D3D_Device8()->SetTextureStageState(0,  D3DTSS_TEXCOORDINDEX, 0);
+-			DX8Wrapper::_Get_D3D_Device8()->SetTextureStageState(1,  D3DTSS_TEXCOORDINDEX, 1);
+-			DX8Wrapper::_Get_D3D_Device8()->SetTextureStageState(1,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
++			IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
++			dev->SetVertexShader(treeVS);
++			dev->SetTextureStageState(0,  D3DTSS_TEXCOORDINDEX, 0);
++			dev->SetTextureStageState(1,  D3DTSS_TEXCOORDINDEX, 1);
++			dev->SetTextureStageState(1,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
++			if (cloudStage >= 0) {
++				dev->SetTextureStageState(cloudStage, D3DTSS_TEXCOORDINDEX, 2);
++				dev->SetTextureStageState(cloudStage, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
++				dev->SetTextureStageState(cloudStage, D3DTSS_COLORARG1, D3DTA_TEXTURE);
++				dev->SetTextureStageState(cloudStage, D3DTSS_COLORARG2, D3DTA_CURRENT);
++				dev->SetTextureStageState(cloudStage, D3DTSS_COLOROP, D3DTOP_MODULATE);
++				dev->SetTextureStageState(cloudStage, D3DTSS_ALPHAARG1, D3DTA_CURRENT);
++				dev->SetTextureStageState(cloudStage, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
++				dev->SetTextureStageState(cloudStage, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
++				dev->SetTextureStageState(cloudStage, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
++				dev->SetTextureStageState(cloudStage, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
++				dev->SetTextureStageState(cloudStage, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
++				dev->SetTextureStageState(cloudStage, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
++				dev->SetTextureStageState(cloudStage + 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
++				dev->SetTextureStageState(cloudStage + 1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
++			}
+ 		}
+ 		DX8Wrapper::Draw_Triangles(	0, m_curNumTreeIndices[bNdx]/3, 0,	m_curNumTreeVertices[bNdx]);
+ 	}
+ 
++	if (cloudStage >= 0) {
++		IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
++		dev->SetTextureStageState(cloudStage, D3DTSS_COLOROP, D3DTOP_DISABLE);
++		dev->SetTextureStageState(cloudStage, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
++		dev->SetTextureStageState(cloudStage, D3DTSS_TEXCOORDINDEX, cloudStage);
++		DX8Wrapper::Set_Texture(cloudStage, nullptr);
++	}
+ 	DX8Wrapper::Set_Vertex_Shader(DX8_FVF_XYZNDUV1);
+ 	DX8Wrapper::Set_Pixel_Shader(0);
+ 	DX8Wrapper::Invalidate_Cached_Render_States();	//code above mucks around with W3D states so make sure we reset
 diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DScene.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DScene.h
 index c84be2c0..61ec5ef1 100644
 --- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DScene.h
