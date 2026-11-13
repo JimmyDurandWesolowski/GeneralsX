@@ -21,7 +21,7 @@ ARGS=(-win -xres $W -yres $H -nologo -noaudio)
 cd "$GAME_DIR"
 env GX_CLOUD_OBJECTS=0 GX_CLOUD_SIZE=1 GX_CLOUD_SPEED=1 \
     ./GeneralsXZH "${ARGS[@]}" > "$TMP/stock.log" 2>&1 & P1=$!
-env ENABLE_VKBASALT=1 GX_CLOUD_SIZE=2 GX_CLOUD_SPEED=1 \
+env ENABLE_VKBASALT=1 GX_CLOUD_SIZE=${GX_CLOUD_SIZE:-2} GX_CLOUD_SPEED=${GX_CLOUD_SPEED:-1} \
     ./GeneralsXZH "${ARGS[@]}" -mod "$TMP/all" > "$TMP/all.log" 2>&1 & P2=$!
 trap 'kill $P1 $P2 2>/dev/null || true' EXIT
 

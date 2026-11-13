@@ -8,7 +8,7 @@ wind. One tile covers 31.5 terrain cells (315 world units) and wraps, so the noi
 Stock texture: 128x128, blotchy everywhere (0.66..1.0, mean 0.87). This one: clear sky stays 1.0,
 separate soft-edged clouds darken to `--shadow`, with a slight blue tint (shade lit by the sky).
 
-    python cloudtex.py OUT.dds [--size 256] [--cover 0.38] [--shadow 0.62] [--seed 11] [--preview PNG]
+    python cloudtex.py OUT.dds [--size 256] [--cover 0.42] [--shadow 0.40] [--seed 11] [--preview PNG]
 """
 import argparse
 import io
@@ -40,8 +40,8 @@ def smoothstep(a, b, x):
 def make(size, cover, shadow, seed):
     n = periodic_noise(size, seed)
     thr = np.quantile(n, 1.0 - cover)               # threshold giving the requested sky coverage
-    d = smoothstep(thr - 0.5, thr + 0.9, n)          # soft cloud edges
-    tint = np.array([1.0, 0.92, 0.75])                # less darkening in blue: shade is lit by the sky
+    d = smoothstep(thr - 0.4, thr + 0.7, n)          # soft cloud edges
+    tint = np.array([1.0, 0.95, 0.85])                # less darkening in blue: shade is lit by the sky
     rgb = 1.0 - (1.0 - shadow) * d[..., None] * tint
     return np.clip(rgb, 0, 1)
 
@@ -78,8 +78,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out')
     ap.add_argument('--size', type=int, default=256)
-    ap.add_argument('--cover', type=float, default=0.35, help='fraction of the sky covered by clouds')
-    ap.add_argument('--shadow', type=float, default=0.62, help='brightness under a thick cloud')
+    ap.add_argument('--cover', type=float, default=0.42, help='fraction of the sky covered by clouds')
+    ap.add_argument('--shadow', type=float, default=0.40, help='brightness under a thick cloud')
     ap.add_argument('--seed', type=int, default=11)
     ap.add_argument('--preview', help='also write a 2x2 tiled PNG preview')
     a = ap.parse_args()

@@ -70,6 +70,10 @@ def process(data, amount, radius):
     return b''.join(out), 'ok'
 
 
+# replaced by another GeneralsX mod (Clouds.big): leave out so that archive's version wins
+SKIP = {'tscloudmed.dds'}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', required=True)
@@ -84,7 +88,7 @@ def main():
         with open(path, 'rb') as f:
             for name, off, size in entries(path):
                 base = name.replace('\\', '/').rsplit('/', 1)[-1].lower()
-                if not base.endswith('.dds') or base in seen or (args.filter and not re.search(args.filter, base)):
+                if not base.endswith('.dds') or base in seen or base in SKIP or (args.filter and not re.search(args.filter, base)):
                     continue
                 seen.add(base)
                 if args.limit and len(seen) > args.limit:
