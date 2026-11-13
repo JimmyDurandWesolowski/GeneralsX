@@ -93,10 +93,10 @@ def adaptive_level(extent):
     return 2 if extent < 1.5 else 3 if extent < 5 else 4
 
 
-def analyse_mesh(md, M):
-    P = md.P @ M[:3, :3].T + M[:3, 3]           # world space (model units)
-    T = md.T
-    name = w3d._cstr(md.header[8:24]).upper()
+def analyse_geometry(P, T, name, cyl_P=None):
+    """Shape analysis of one mesh: face normals/areas, welded corner ids, edge -> faces,
+    cylinders (geobake) and classified curved regions [(kind, faces)].
+    cyl_P: positions for find_cylinders (mesh-local) when P is in another space."""
     a, b, c = P[T[:, 0]], P[T[:, 1]], P[T[:, 2]]
     cross = np.cross(b - a, c - a)
     area = np.linalg.norm(cross, axis=1) / 2
@@ -109,16 +109,15 @@ def analyse_mesh(md, M):
         for k in range(3):
             e = (cp[t, k], cp[t, (k + 1) % 3])
             edges[(min(e), max(e))].append(t)
-    pairs = np.array([fs[:2] for fs in edges.values() if len(fs) == 2], np.int64).reshape(-1, 2)
+    keys = [e for e, fs in edges.items() if len(fs) == 2]
+    pairs = np.array([edges[e] for e in keys], np.int64).reshape(-1, 2)
     dih = np.degrees(np.arccos(np.clip(np.sum(n[pairs[:, 0]] * n[pairs[:, 1]], 1), -1, 1))) if len(pairs) else np.zeros(0)
     gentle = (dih > GENTLE[0]) & (dih < GENTLE[1])
 
-    cyls = find_cylinders(md.P, T, barrel=name.startswith('BARREL'))
+    cyls = find_cylinders(P if cyl_P is None else cyl_P, T, barrel=name.startswith('BARREL'))
     cylmask = np.zeros(len(T), bool)
-    sides = []
     for cyl, faces in cyls:
         cylmask[faces] = True
-        sides.append(len(cyl.theta))
 
     # curved regions: union through edges below the gentle limit, keep regions with gentle edges
     parent = np.arange(len(T))
@@ -133,25 +132,36 @@ def analyse_mesh(md, M):
             parent[find(f0)] = find(f1)
     root = np.array([find(t) for t in range(len(T))])
     g_count = collections.Counter(root[pairs[gentle, 0]]) if gentle.any() else {}
-    regions = collections.defaultdict(list)
+    groups = collections.defaultdict(list)
     for t in np.nonzero(ok & ~cylmask)[0]:
         if g_count.get(root[t], 0) >= 3:
-            regions[root[t]].append(t)
-    kinds = collections.Counter()
-    kind_area = collections.Counter()
-    cand = cylmask.copy()
-    face_kind = collections.defaultdict(list)
-    extra_adaptive = 0
-    for faces in regions.values():
+            groups[root[t]].append(t)
+    regions = []
+    for faces in groups.values():
         if len(faces) < 6:
             continue
         faces = np.array(faces)
         k = classify(P, T, n, area, faces)
-        if k is None:
-            continue
+        if k is not None:
+            regions.append((k, faces))
+    return dict(n=n, area=area, cp=cp, edges=edges, edge_keys=keys, pairs=pairs, dih=dih, gentle=gentle,
+                cyls=cyls, cylmask=cylmask, regions=regions)
+
+
+def analyse_mesh(md, M):
+    P = md.P @ M[:3, :3].T + M[:3, 3]           # world space (model units)
+    T = md.T
+    name = w3d._cstr(md.header[8:24]).upper()
+    g = analyse_geometry(P, T, name, cyl_P=md.P)
+    area, cyls, cylmask, gentle = g['area'], g['cyls'], g['cylmask'], g['gentle']
+    sides = [len(cyl.theta) for cyl, _ in cyls]
+    kinds = collections.Counter()
+    kind_area = collections.Counter()
+    face_kind = collections.defaultdict(list)
+    extra_adaptive = 0
+    for k, faces in g['regions']:
         kinds[k] += 1
         kind_area[k] += float(area[faces].sum())
-        cand[faces] = True
         face_kind[k] += faces.tolist()
         ext = np.ptp(P[T[faces].reshape(-1)], 0).max()
         extra_adaptive += len(faces) * (adaptive_level(ext) ** 2 - 1)

@@ -547,6 +547,8 @@ def add_bevels(r, width, min_angle=30.0, max_angle=120.0, min_len=0.0):
         if len(uses) != 2:
             continue
         (tA, iA, jA, kA), (tB, iB, jB, kB) = uses
+        if 'no_bevel' in r and (r['no_bevel'][tA] or r['no_bevel'][tB]):
+            continue  # refined/curved geometry (smoothbake): segment-wise strips would step
         nA, nB = fn[tA], fn[tB]
         cosang = nA @ nB
         if not (cmax <= cosang <= cmin):
@@ -688,10 +690,10 @@ def _mesh_matrix(md, bones, mats):
     return mats[bones.get(full, 0)] if mats else np.eye(4)
 
 
-def bake_file(data, level, bevel=0.0, cylinders=True, tracks=False, wheels_only=False):
+def bake_file(data, level, bevel=0.0, cylinders=True, tracks=False, wheels_only=False, rebuild=None):
     """bevel: strip width as a fraction of the model radius (0 = off). tracks: round TREADS* strips
     and make the hull side plates follow. wheels_only: round cylinders only in TIRE*/WHEEL* meshes
-    (no bevels elsewhere)."""
+    (no bevels elsewhere). rebuild: replacement for rebuild_mesh (e.g. smoothbake.rebuild)."""
     out, stats = [], []
     width = bevel * model_radius(data) if bevel else 0.0
     world_tracks = []      # (info, rails in world space)
@@ -724,7 +726,7 @@ def bake_file(data, level, bevel=0.0, cylinders=True, tracks=False, wheels_only=
                     local = [(info, [Rr @ Minv[:3, :3].T + Minv[:3, 3] for Rr in Rw]) for info, Rw in world_tracks]
                     rc = conform_to_tracks(md, local)
                 do_cyl = cylinders and not tread and rc is None and (wheel or not wheels_only)
-                r, ncyl = rebuild_mesh(md, level) if do_cyl else (None, 0)
+                r, ncyl = (rebuild or rebuild_mesh)(md, level) if do_cyl else (None, 0)
                 r = r or rc or identity(md)
                 nbev = add_bevels(r, width) if width > 0 and not tread and not wheels_only else 0
                 if rc is not None:

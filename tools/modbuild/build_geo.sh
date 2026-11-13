@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Rebuild ModelAOGeo.big: pilot vehicles get full geometry (round parts, bevels, tracks, wheels),
-# all other vehicle models get rounded tracks + wheels; everything is then AO-baked.
+# all other vehicle models get rounded tracks + wheels, tanks/turreted vehicles get smoothbake
+# (round + curved parts, local refinement); everything is then AO-baked.
 set -e
 cd ~/GeneralsX/tools/w3dviewer
 B=~/GeneralsX/Mods/build
@@ -17,6 +18,10 @@ PY
 rm -rf $B/geo $B/geo-ao $B/aogeo
 .venv/bin/python geobake.py --out $B/geo --filter "$PILOT" --level 4 --bevel 0.012 --tracks
 .venv/bin/python geobake.py --out $B/geo --filter "$REST" --level 4 --tracks --wheels-only
+# tanks and turreted vehicles (smooth_models.txt, from the smoothing survey): local refinement of
+# round and curved parts (smoothbake.py), overwrites the geobake output of those models
+SMOOTH="^($(paste -sd'|' ~/GeneralsX/tools/modbuild/smooth_models.txt))\.w3d$"
+.venv/bin/python smoothbake.py --out $B/geo --filter "$SMOOTH" --bevel 0.012 --tracks
 .venv/bin/python - <<'PY'
 import os, glob, moderngl, aobake
 B = os.path.expanduser('~/GeneralsX/Mods/build')

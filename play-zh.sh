@@ -6,7 +6,7 @@
 #   GX_MODS="ao mips clouds"  (default) baked ambient occlusion on models + sharper texture mipmaps
 #                      + softer, separate cloud shadows
 #   GX_MODS="ao"       only the model occlusion       GX_MODS="mips"  only the texture mipmaps
-#   GX_MODS="geo mips clouds"  occlusion + extra polygons (round wheels/tracks, 24 bevelled vehicles)
+#   GX_MODS="geo mips clouds"  occlusion + extra polygons (round wheels/tracks, bevels, smoothed tanks)
 #   GX_MODS=none       stock game data
 # Cloud shadows (Options > Cloud Shadows must be ticked; not shown at night):
 #   GX_CLOUD_OBJECTS=0 clouds on the terrain only (stock); default: units and buildings get them too
