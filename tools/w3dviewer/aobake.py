@@ -120,7 +120,13 @@ class MeshInfo:
         # passes that receive the occlusion: everything except additive/modulating glow layers
         self.ao_passes = [i for i, x in enumerate(sh) if x[1] not in (1, 2, 3)]
         geom = self.attrs & GEOM_MASK
-        if self.positions is None or self.tris is None or self.normals is None:
+        short = self.name.split('.')[-1].upper()
+        if short.startswith('HOUSECOLOR'):
+            # team colour: W3DAssetManager::Recolor_Mesh sets the material diffuse/ambient, but with a DCG
+            # MeshMatDescClass::Post_Load_Process bakes the material into the vertex colours and switches
+            # the colour source to the vertices, so the team colour would be lost (grey stripes).
+            self.reason = 'house colour mesh'
+        elif self.positions is None or self.tris is None or self.normals is None:
             self.reason = 'no geometry'
         elif geom != 0:
             self.reason = 'not a normal mesh'
