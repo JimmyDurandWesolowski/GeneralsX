@@ -249,6 +249,10 @@ def patch_mesh(data, info, colors):
     return chunk(MESH, b''.join(parts), True), done
 
 
+UP_SOFTEN = 0.6   # occlusion strength kept on a surface facing straight up: 40%
+UP_FLOOR = 0.7    # darkest value a surface facing straight up can get
+
+
 def bake_file(baker, data, strength, gamma=1.0, min_light=0.3):
     """Return (new_bytes, stats) or (None, reason)."""
     meshes = [(cb, ce) for cid, cb, ce, _ in w3d._chunks(data, 0, len(data)) if cid == MESH]
@@ -286,9 +290,15 @@ def bake_file(baker, data, strength, gamma=1.0, min_light=0.3):
     aos = baker.occlusion(occl, recv)
     out, last, n = [], 0, 0
     patched = {}
-    for m, ao in zip(good, aos):
-        c = 1.0 - strength * (1.0 - np.power(ao, gamma))
-        patched[m.b] = np.clip(c, min_light, 1.0).astype(np.float32)
+    for (_, nrm), m, ao in zip(recv, good, aos):
+        # surfaces facing the sky (ground pads, courtyards, flat roofs) get the game's sun from above,
+        # so occlusion from the full hemisphere over-darkens them; their large triangles also smear a
+        # dark wall-foot corner over the whole face. Soften occlusion and raise the floor with facing.
+        up = np.clip(nrm[:, 2] / np.maximum(np.linalg.norm(nrm, axis=1), 1e-6), 0.0, 1.0)
+        s = strength * (1.0 - UP_SOFTEN * up)
+        floor = min_light + (UP_FLOOR - min_light) * up
+        c = 1.0 - s * (1.0 - np.power(ao, gamma))
+        patched[m.b] = np.maximum(np.clip(c, 0.0, 1.0), floor).astype(np.float32)
     for cid, cb, ce, sub in w3d._chunks(data, 0, len(data)):
         if cid == MESH and cb in patched:
             info = next(m for m in good if m.b == cb)

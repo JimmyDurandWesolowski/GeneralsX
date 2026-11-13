@@ -53,6 +53,9 @@ imgui + glfw); `w3d.py` reads skins (VERTEX_INFLUENCES), HLOD skeleton names and
   (base + paint blended over an env map; additive glow passes untouched) (engine multiplies
   ambient+diffuse by them, see MeshMatDescClass::Post_Load_Process). Skips skins, hidden, prelit,
   additive and emissive meshes; see-through (alpha-test/blend) meshes don't occlude.
+  Surfaces facing up (ground pads, courtyards, roofs) keep only 40% of the occlusion and never go
+  below 0.7: the game lights them mostly from the sun above, and their big triangles would smear a
+  dark wall-foot corner over the whole face (`UP_SOFTEN`, `UP_FLOOR`).
 - `sharpmips.py`: keeps DDS level 0 byte-identical, rebuilds mips 1..n with linear-light Lanczos +
   unsharp mask (what you see at RTS zoom). `dxt.py` = DXT1/3/5 decoder + Pillow encoder.
 - `compare.py`: stock vs mod sheet, close-up and in-game pixel size; uses the game's real mip chain.
