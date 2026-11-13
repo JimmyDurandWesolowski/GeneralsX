@@ -1,0 +1,293 @@
+diff --git a/Core/GameEngineDevice/Include/W3DDevice/GameClient/BaseHeightMap.h b/Core/GameEngineDevice/Include/W3DDevice/GameClient/BaseHeightMap.h
+index 5858e1c6..5166fb53 100644
+--- a/Core/GameEngineDevice/Include/W3DDevice/GameClient/BaseHeightMap.h
++++ b/Core/GameEngineDevice/Include/W3DDevice/GameClient/BaseHeightMap.h
+@@ -192,6 +192,8 @@ public:
+ 	void removeTerrainBibHighlighting();
+ 
+ 	W3DShroud *getShroud()	{return m_shroud;}
++	// GeneralsX @feature local 13/11/2026 Cloud texture, also projected on objects by the object cloud pass.
++	TextureClass *getCloudTexture();
+ 	void updateShorelineTiles(Int minX, Int minY, Int maxX, Int maxY, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
+ 	void updateShorelineTile(Int X, Int Y, Int Border, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
+ 	void recordShoreLineSortInfos();
+diff --git a/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h b/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h
+index 31761066..1cddb8ab 100644
+--- a/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h
++++ b/Core/GameEngineDevice/Include/W3DDevice/GameClient/W3DShaderManager.h
+@@ -71,6 +71,7 @@ public:
+ 		ST_FLAT_TERRAIN_BASE_NOISE2,	//shader to apply base texture and cloud/noise 2.
+ 		ST_FLAT_TERRAIN_BASE_NOISE12,//shader to apply base texture and both cloud/noise
+ 		ST_FLAT_SHROUD_TEXTURE,		//shader to apply shroud texture projection.
++		ST_OBJECT_CLOUD,		//GeneralsX: multiplicative pass projecting the terrain clouds onto objects.
+ 		ST_MAX
+ 	};
+ 
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp
+index 582b409f..75515a05 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp
+@@ -2885,6 +2885,11 @@ void BaseHeightMapRenderObjClass::loadPostProcess()
+ }
+ 
+ //=============================================================================
++TextureClass *BaseHeightMapRenderObjClass::getCloudTexture()
++{
++	return m_stageTwoTexture;
++}
++
+ Bool BaseHeightMapRenderObjClass::useCloud()
+ {
+ 	return TheGlobalData->m_useCloudMap && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp
+index 4927b40d..4d0387a3 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DShaderManager.cpp
+@@ -72,6 +72,7 @@
+ #include "Common/GlobalData.h"
+ #include "Common/GameLOD.h"
+ #include "d3dx8tex.h"
++#include <cstdlib>
+ #include "WW3D2/dx8caps.h"
+ 
+ 
+@@ -1584,10 +1585,25 @@ W3DShaderInterface *FlatTerrainShaderList[]=
+ 	nullptr
+ };
+ 
++// GeneralsX @feature local 13/11/2026 Cloud tuning from the environment (play-zh.sh):
++// GX_CLOUD_SPEED multiplies the drift speed, GX_CLOUD_SIZE the size of the cloud pattern.
++static float envFactor(const char *name, float lo, float hi)
++{
++	const char *v = getenv(name);
++	if (v == nullptr || *v == 0)
++		return 1.0f;
++	float f = (float)atof(v);
++	return f < lo ? lo : (f > hi ? hi : f);
++}
++static float s_cloudStretch = 1.0f;	///< 1/size multiplier for the cloud projection
++
+ Int TerrainShader2Stage::init()
+ {
+ 	//initialize settings for uv animated clouds
+-	m_xSlidePerSecond = -0.02f;
++	const float speed = envFactor("GX_CLOUD_SPEED", 0.0f, 10.0f);
++	const float size = envFactor("GX_CLOUD_SIZE", 0.1f, 10.0f);
++	s_cloudStretch = 1.0f / size;
++	m_xSlidePerSecond = -0.02f * speed / size;	// texture units: keep world speed independent of size
+ 	m_ySlidePerSecond =  1.50f * m_xSlidePerSecond;
+ 	m_xOffset = 0;
+ 	m_yOffset = 0;
+@@ -1638,7 +1654,7 @@ void TerrainShader2Stage::updateNoise1(D3DXMATRIX *destMatrix,D3DXMATRIX *curVie
+ 
+ 	D3DXMATRIX scale;
+ 
+-	D3DXMatrixScaling(&scale, STRETCH_FACTOR, STRETCH_FACTOR,1);
++	D3DXMatrixScaling(&scale, STRETCH_FACTOR*s_cloudStretch, STRETCH_FACTOR*s_cloudStretch,1);
+ 	*destMatrix = *curViewInverse * scale;
+ 
+ 	D3DXMATRIX offset;
+@@ -2263,6 +2279,68 @@ void CloudTextureShader::reset()
+ 	DX8Wrapper::Set_DX8_Texture_Stage_State( m_stageOfSet, D3DTSS_ALPHAOP,   D3DTOP_DISABLE );
+ }
+ 
++// GeneralsX @feature local 13/11/2026 Cloud shadows on objects.
++/** Extra material pass for units, buildings and props: multiplies what was just drawn by the
++	terrain's cloud texture, projected from above with the same matrix as the terrain, so a
++	passing cloud darkens the ground and everything standing on it together. Modelled on
++	ShroudTextureShader (depth EQUAL, multiplicative sprite shader: texture only, no fog). */
++class ObjectCloudShader : public W3DShaderInterface
++{
++	virtual Int set(Int stage) override;
++	virtual Int init() override;
++	virtual void reset() override;
++	Int m_stageOfSet;
++} objectCloudShader;
++
++W3DShaderInterface *ObjectCloudShaderList[]=
++{
++	&objectCloudShader,
++	nullptr
++};
++
++Int ObjectCloudShader::init()
++{
++	W3DShaders[W3DShaderManager::ST_OBJECT_CLOUD]=&objectCloudShader;
++	W3DShadersPassCount[W3DShaderManager::ST_OBJECT_CLOUD]=1;
++	return TRUE;
++}
++
++Int ObjectCloudShader::set(Int stage)
++{
++	//force WW3D2 system to set it's states so it won't later overwrite our custom settings.
++	VertexMaterialClass *vmat=VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
++	DX8Wrapper::Set_Material(vmat);
++	REF_PTR_RELEASE(vmat);
++	DX8Wrapper::Set_Texture(stage, W3DShaderManager::getShaderTexture(0));	//cloud texture stored in slot 0
++	DX8Wrapper::Set_Shader(ShaderClass::_PresetMultiplicativeSpriteShader);
++	DX8Wrapper::Apply_Render_State_Changes();
++
++	Matrix4x4 curView;
++	DX8Wrapper::_Get_DX8_Transform(D3DTS_VIEW, curView);
++	D3DXMATRIX inv;
++	float det;
++	D3DXMatrixInverse(&inv, &det, (D3DXMATRIX*)&curView);
++	terrainShader2Stage.updateNoise1((D3DXMATRIX*)&curView,&inv,false);	//same projection as the terrain clouds
++
++	DX8Wrapper::Set_DX8_Texture_Stage_State(stage,  D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION);
++	DX8Wrapper::Set_DX8_Texture_Stage_State(stage,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
++	DX8Wrapper::_Set_DX8_Transform((D3DTRANSFORMSTATETYPE )(D3DTS_TEXTURE0+stage), curView);
++	DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
++	DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
++	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,D3DCMP_EQUAL);	//only the pixels the object itself drew
++
++	m_stageOfSet=stage;
++	return TRUE;
++}
++
++void ObjectCloudShader::reset()
++{
++	DX8Wrapper::Set_Texture(m_stageOfSet,nullptr);
++	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,D3DCMP_LESSEQUAL);
++	DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_TEXCOORDINDEX, m_stageOfSet);
++	DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
++}
++
+ /*===========================================================================================*/
+ /*=========      Road Shaders	=========================================================*/
+ /*===========================================================================================*/
+@@ -2617,6 +2695,7 @@ W3DShaderInterface **MasterShaderList[]=
+ 	MaskShaderList,
+ 	CloudShaderList,
+ 	FlatTerrainShaderList,
++	ObjectCloudShaderList,
+ 	nullptr
+ };
+ 
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DScene.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DScene.h
+index c84be2c0..61ec5ef1 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DScene.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DScene.h
+@@ -51,6 +51,7 @@ enum CustomScenePassModes CPP_11(: Int);
+ class MaterialPassClass;
+ class W3DShroudMaterialPassClass;
+ class W3DMaskMaterialPassClass;
++class W3DCloudMaterialPassClass;
+ //-----------------------------------------------------------------------------
+ // RTS3DScene
+ //-----------------------------------------------------------------------------
+@@ -119,6 +120,7 @@ protected:
+ 	LightEnvironmentClass	m_foggedLightEnv;		///<default light environment applied to objects without custom/dynamic lighting.
+ 
+ 	W3DShroudMaterialPassClass	*m_shroudMaterialPass;	///< Custom render pass which applies shrouds to objects
++	W3DCloudMaterialPassClass *m_cloudMaterialPass;			///< GeneralsX: moving cloud shadows on objects
+ 	W3DMaskMaterialPassClass *m_maskMaterialPass;			///< Custom render pass applied to entire scene used to mask out pixels.
+ 	MaterialPassClass *m_heatVisionMaterialPass;			///< Custom render passed applied on top of objects with heatvision effect.
+ 	MaterialPassClass *m_heatVisionOnlyPass;					///< Custom render pass applied in place of regular pass on objects with heat vision effect.
+diff --git a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DShroud.h b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DShroud.h
+index 8854ece4..249bf336 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DShroud.h
++++ b/GeneralsMD/Code/GameEngineDevice/Include/W3DDevice/GameClient/W3DShroud.h
+@@ -70,6 +70,16 @@ protected:
+ 	Bool m_allowUninstall;		///<flag which allows uninstalling this material.
+ };
+ 
++// GeneralsX @feature local 13/11/2026 Cloud shadows on objects.
++/** Material pass that multiplies an object by the moving terrain cloud texture. */
++class W3DCloudMaterialPassClass : public MaterialPassClass
++{
++public:
++	virtual void	Install_Materials() const override;
++	virtual void	UnInstall_Materials() const override;
++	static Bool		isActive();	///< cloud shadows on, daytime, and not disabled with GX_CLOUD_OBJECTS=0
++};
++
+ /** Terrain shroud rendering class */
+ class W3DShroud
+ {
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
+index ab07329c..40fcd4fa 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DScene.cpp
+@@ -113,6 +113,7 @@ RTS3DScene::RTS3DScene()
+ #endif
+ 
+ 	m_maskMaterialPass = NEW_REF(W3DMaskMaterialPassClass,());
++	m_cloudMaterialPass = NEW_REF(W3DCloudMaterialPassClass,());
+ 	m_customPassMode = SCENE_PASS_DEFAULT;
+ 
+ 	m_heatVisionMaterialPass = NEW_REF(MaterialPassClass,());
+@@ -218,6 +219,7 @@ RTS3DScene::~RTS3DScene()
+ 	REF_PTR_RELEASE(m_shroudMaterialPass);
+ 
+ 	REF_PTR_RELEASE(m_maskMaterialPass);
++	REF_PTR_RELEASE(m_cloudMaterialPass);
+ 
+ 	REF_PTR_RELEASE(m_heatVisionMaterialPass);
+ 
+@@ -807,6 +809,11 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
+ 
+ 			if (m_customPassMode == SCENE_PASS_DEFAULT)
+ 			{
++				// GeneralsX @feature local 13/11/2026 Moving cloud shadows on objects, like on the terrain.
++				// Not on stealth-detected units, which draw only their extra passes.
++				const Bool cloud = m_cloudMaterialPass && !doExtraFlagsPop && W3DCloudMaterialPassClass::isActive();
++				if (cloud)
++					rinfo.Push_Material_Pass(m_cloudMaterialPass);
+ 				if (ss <= OBJECTSHROUD_CLEAR)
+ 				{
+ 					robj->Render(rinfo);
+@@ -817,6 +824,8 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
+ 					robj->Render(rinfo);
+ 					rinfo.Pop_Material_Pass();
+ 				}
++				if (cloud)
++					rinfo.Pop_Material_Pass();
+ 			}
+ 			else if (m_maskMaterialPass)
+ 			{
+diff --git a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp
+index 7760d0a8..60945e04 100644
+--- a/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp
++++ b/GeneralsMD/Code/GameEngineDevice/Source/W3DDevice/GameClient/W3DShroud.cpp
+@@ -28,6 +28,7 @@
+ ///////////////////////////////////////////////////////////////////////////////////////////////////
+ 
+ #include "Lib/BaseType.h"
++#include <cstdlib>
+ #include "WW3D2/camera.h"
+ #include "WWLib/simplevec.h"
+ #include "WW3D2/dx8wrapper.h"
+@@ -727,6 +728,32 @@ void W3DShroudMaterialPassClass::UnInstall_Materials() const
+ 	W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
+ }
+ 
++//-----------------------------------------------------------------------------
++// GeneralsX @feature local 13/11/2026 Cloud shadows on objects.
++Bool W3DCloudMaterialPassClass::isActive()
++{
++	static int envEnabled = -1;
++	if (envEnabled < 0)
++	{
++		const char *v = getenv("GX_CLOUD_OBJECTS");
++		envEnabled = (v != nullptr && v[0] == '0') ? 0 : 1;
++	}
++	return envEnabled && TheGlobalData && TheGlobalData->m_useCloudMap
++		&& TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT
++		&& TheTerrainRenderObject && TheTerrainRenderObject->getCloudTexture();
++}
++
++void W3DCloudMaterialPassClass::Install_Materials() const
++{
++	W3DShaderManager::setTexture(0, TheTerrainRenderObject->getCloudTexture());
++	W3DShaderManager::setShader(W3DShaderManager::ST_OBJECT_CLOUD, 0);
++}
++
++void W3DCloudMaterialPassClass::UnInstall_Materials() const
++{
++	W3DShaderManager::resetShader(W3DShaderManager::ST_OBJECT_CLOUD);
++}
++
+ //-----------------------------------------------------------------------------
+ ///Set render states required to draw shroud pass.
+ void W3DMaskMaterialPassClass::Install_Materials() const
