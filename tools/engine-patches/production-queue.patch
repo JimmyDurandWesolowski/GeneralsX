@@ -1,0 +1,122 @@
+diff --git a/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommand.cpp b/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommand.cpp
+index 3f0203b8..2a0cd3e1 100644
+--- a/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommand.cpp
++++ b/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommand.cpp
+@@ -686,6 +686,14 @@ void ControlBar::populateBuildQueue( Object *producer )
+ 	//
+ 	m_displayedQueueCount = pu->getProductionCount();
+ 
++	// GeneralsX: entries beyond the visible buttons are summarised on the last one
++	if( m_displayedQueueCount > MAX_BUILD_QUEUE_BUTTONS )
++	{
++		UnicodeString more;
++		more.format( L"+%u", m_displayedQueueCount - MAX_BUILD_QUEUE_BUTTONS );   // hidden behind the last button
++		GadgetButtonSetText( m_queueData[ MAX_BUILD_QUEUE_BUTTONS - 1 ].control, more );
++	}
++
+ }
+ 
+ //-------------------------------------------------------------------------------------------------
+@@ -1120,7 +1128,7 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
+ 		return COMMAND_RESTRICTED;
+ 	}
+ 
+-	Bool queueMaxed = pu ? ( pu->getProductionCount() == MAX_BUILD_QUEUE_BUTTONS ) : FALSE;
++	Bool queueMaxed = pu ? ( pu->canQueueUpgrade( nullptr ) == CANMAKE_QUEUE_FULL ) : FALSE;
+ 
+ 	switch( command->getCommandType() )
+ 	{
+diff --git a/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommandProcessing.cpp b/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommandProcessing.cpp
+index 5e2c41a3..acd7e2f9 100644
+--- a/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommandProcessing.cpp
++++ b/Core/GameEngine/Source/GameClient/GUI/ControlBar/ControlBarCommandProcessing.cpp
+@@ -50,6 +50,7 @@
+ #include "GameClient/GameWindow.h"
+ #include "GameClient/GameWindowManager.h"
+ #include "GameClient/InGameUI.h"
++#include "GameClient/Keyboard.h"
+ #include "GameClient/AnimateWindowManager.h"
+ 
+ #include "GameLogic/GameLogic.h"
+@@ -440,14 +441,19 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
+ 
+ 			}
+ 
+-			// get a new production id to assign to this
+-			ProductionID productionID = pu->requestUniqueUnitID();
+-
+-			// create a message to build this thing
++			// GeneralsX: Shift+click queues 5 (the game logic drops the ones the player can't afford
++			// or that don't fit in the queue, exactly as for separate clicks)
++			const Int count = ( TheKeyboard && TheKeyboard->isShift() ) ? 5 : 1;
++			for( Int n = 0; n < count; ++n )
++			{
++				// get a new production id to assign to this
++				ProductionID productionID = pu->requestUniqueUnitID();
+ 
+-			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_CREATE );
+-			msg->appendIntegerArgument( whatToBuild->getTemplateID() );
+-			msg->appendIntegerArgument( productionID );
++				// create a message to build this thing
++				GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_CREATE );
++				msg->appendIntegerArgument( whatToBuild->getTemplateID() );
++				msg->appendIntegerArgument( productionID );
++			}
+ 
+ 			break;
+ 
+@@ -488,6 +494,28 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
+ 			if( !producer->isLocallyControlled() )
+ 				break;
+ 
++			// GeneralsX: Shift+click cancels 5 of that unit type, the most recently queued first
++			// (so the one already in production keeps its progress unless it is the last left)
++			ProductionUpdateInterface *pu = producer->getProductionUpdateInterface();
++			const ProductionEntry *clicked = nullptr;
++			for( const ProductionEntry *e = pu ? pu->firstProduction() : nullptr; e; e = pu->nextProduction( e ) )
++				if( e->getProductionID() == productionIDToCancel )
++					clicked = e;
++			if( TheKeyboard && TheKeyboard->isShift() && clicked && clicked->getProductionType() == PRODUCTION_UNIT )
++			{
++				std::vector<ProductionID> same;
++				for( const ProductionEntry *e = pu->firstProduction(); e; e = pu->nextProduction( e ) )
++					if( e->getProductionType() == PRODUCTION_UNIT && e->getProductionObject() == clicked->getProductionObject() )
++						same.push_back( e->getProductionID() );
++				for( Int n = 0; n < 5 && !same.empty(); ++n )
++				{
++					GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_CANCEL_UNIT_CREATE );
++					msg->appendIntegerArgument( same.back() );
++					same.pop_back();
++				}
++				break;
++			}
++
+ 			// send a message to cancel that particular production entry
+ 			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_CANCEL_UNIT_CREATE );
+ 			msg->appendIntegerArgument( productionIDToCancel );
+diff --git a/Core/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp b/Core/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
+index 2d667d9d..52999029 100644
+--- a/Core/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
++++ b/Core/GameEngine/Source/GameClient/GUI/GUICallbacks/ControlBarPopupDescription.cpp
+@@ -403,7 +403,7 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
+ 						  commandButton->getCommandType() == GUI_COMMAND_OBJECT_UPGRADE )
+ 					{
+ 						ProductionUpdateInterface *pui = selectedObject->getProductionUpdateInterface();
+-						if( pui && pui->getProductionCount() == MAX_BUILD_QUEUE_BUTTONS )
++						if( pui && pui->canQueueUpgrade( nullptr ) == CANMAKE_QUEUE_FULL )
+ 						{
+ 							descrip.concat( L"\n\n" );
+ 							descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotPurchaseBecauseQueueFull" ) );
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Update/ProductionUpdate.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Update/ProductionUpdate.cpp
+index b9ec1019..54804e21 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Update/ProductionUpdate.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/Object/Update/ProductionUpdate.cpp
+@@ -105,7 +105,7 @@ ProductionUpdateModuleData::ProductionUpdateModuleData()
+ 	m_doorClosingTime = 0;
+ 	m_constructionCompleteDuration = 0;
+ 	m_quantityModifiers.clear();
+-	m_maxQueueEntries = 9;
++	m_maxQueueEntries = 99; // GeneralsX: was 9 (only factories use the default; the queue bar shows 9 plus "+N")
+ 	m_disabledTypesToProcess = MAKE_DISABLED_MASK(DISABLED_HELD);
+ }
+ 
