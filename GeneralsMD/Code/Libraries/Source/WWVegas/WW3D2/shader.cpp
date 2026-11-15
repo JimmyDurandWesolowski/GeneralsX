@@ -1032,7 +1032,13 @@ void ShaderClass::Apply()
 	if (diff&ShaderClass::MASK_NPATCHENABLE) {
 		float level=1.0f;
 		if (Get_NPatch_Enable()) level=float(WW3D::Get_NPatches_Level());
-		DX8Wrapper::Set_DX8_Render_State(D3DRS_PATCHSEGMENTS,std::bit_cast<DWORD>(level));
+		// GeneralsX: 1.0 (no subdivision) is the device default; only send the state when N-patches
+		// are actually in use (or being switched back off), since DXVK logs every call as unimplemented
+		static float s_lastPatchSegments = 1.0f;
+		if (level != 1.0f || s_lastPatchSegments != 1.0f) {
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_PATCHSEGMENTS,std::bit_cast<DWORD>(level));
+			s_lastPatchSegments = level;
+		}
 	}
 
 	// Enable/disable alpha test
