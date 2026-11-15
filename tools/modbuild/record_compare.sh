@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Record the game's introduction (main menu 3D scene) twice at the same time, stock vs all GeneralsX
 # visual changes, and put the two side by side in one video.
-#   left : stock game data, clouds on the terrain only at stock size, no vkBasalt
+#   left : stock game data, clouds on the terrain only at stock size, no vkBasalt, no alpha-to-coverage
+#   (both sides use the MSAA level of Options.ini)
 #   right: geo (AO + round wheels/tracks + bevels) + sharp mips + clouds (on objects too) + vkBasalt
 # Usage: record_compare.sh [seconds=70] [out.mp4]
 set -e
@@ -19,7 +20,7 @@ export DXVK_WSI_DRIVER=SDL3 DXVK_CONFIG_FILE="$GAME_DIR/dxvk.conf"
 ARGS=(-win -xres $W -yres $H -nologo -noaudio)
 
 cd "$GAME_DIR"
-env GX_CLOUD_OBJECTS=0 GX_CLOUD_SIZE=1 GX_CLOUD_SPEED=1 \
+env GX_CLOUD_OBJECTS=0 GX_CLOUD_SIZE=1 GX_CLOUD_SPEED=1 GX_ATOC=0 \
     ./GeneralsXZH "${ARGS[@]}" > "$TMP/stock.log" 2>&1 & P1=$!
 env ENABLE_VKBASALT=1 GX_CLOUD_SIZE=${GX_CLOUD_SIZE:-2} GX_CLOUD_SPEED=${GX_CLOUD_SPEED:-1} \
     ./GeneralsXZH "${ARGS[@]}" -mod "$TMP/all" > "$TMP/all.log" 2>&1 & P2=$!
