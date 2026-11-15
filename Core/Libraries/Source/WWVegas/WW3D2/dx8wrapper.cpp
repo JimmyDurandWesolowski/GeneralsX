@@ -842,6 +842,26 @@ void DX8Wrapper::Set_Default_Global_Render_States()
 	// Set dither mode here?
 }
 
+#ifndef _WIN32
+// GeneralsX @feature alpha-to-coverage: DXVK's NVIDIA-style switch (render state 181,
+// D3DRS_ADAPTIVETESS_Y = 'ATOC') turns an alpha test into multisample coverage, which gives trees,
+// fences and fronds smooth edges under MSAA. It applies to every alpha-tested draw, so it is only
+// switched on for draws without blending: blended smoke and dust that also alpha-test would turn
+// into a stipple.
+static bool s_atocEnabled = false;
+static DWORD s_atocState = 0xFFFFFFFF;
+#define GX_UPDATE_ATOC() do { \
+	if (s_atocEnabled) { \
+		const DWORD want = RenderStates[D3DRS_ALPHABLENDENABLE] == FALSE ? MAKEFOURCC('A', 'T', 'O', 'C') : 0; \
+		if (want != s_atocState) { \
+			s_atocState = want; \
+			DX8CALL(SetRenderState((D3DRENDERSTATETYPE)181, want)); \
+		} \
+	} } while (0)
+#else
+#define GX_UPDATE_ATOC() do {} while (0)
+#endif
+
 void DX8Wrapper::Invalidate_Cached_Render_States()
 {
 	render_state_changed=0;
@@ -873,6 +893,21 @@ void DX8Wrapper::Invalidate_Cached_Render_States()
 
 	// (gth) clear the matrix shadows too
 	memset(&DX8Transforms, 0, sizeof(DX8Transforms));
+
+#ifndef _WIN32
+	// GeneralsX @feature alpha-to-coverage under MSAA (see GX_UPDATE_ATOC): decided again after
+	// every device create/reset, since the device state is lost. GX_ATOC=0 turns it off.
+	{
+		const char *atoc = getenv("GX_ATOC");
+		s_atocEnabled = _Get_D3D_Device8() && MultiSampleAntiAliasing != D3DMULTISAMPLE_NONE && !(atoc && atoc[0] == '0');
+		s_atocState = 0xFFFFFFFF;
+		static bool said = false;
+		if (s_atocEnabled && !said) {
+			said = true;
+			fprintf(stderr, "GX: alpha-to-coverage on for unblended alpha-tested draws (MSAA %u)\n", (unsigned)MultiSampleAntiAliasing);
+		}
+	}
+#endif
 }
 
 void DX8Wrapper::Set_Transform_Dirty()
@@ -2488,6 +2523,7 @@ void DX8Wrapper::Draw_Sorting_IB_VB(
 	DX8_RECORD_INDEX_BUFFER_CHANGE();
 
 	DX8_RECORD_DRAW_CALLS();
+	GX_UPDATE_ATOC();
 	DX8CALL(DrawIndexedPrimitive(
 		D3DPT_TRIANGLELIST,
 		0,		// start vertex
@@ -2560,6 +2596,7 @@ void DX8Wrapper::Draw(
 				}*/
 				DX8_RECORD_RENDER(polygon_count,vertex_count,render_state.shader);
 				DX8_RECORD_DRAW_CALLS();
+				GX_UPDATE_ATOC();
 				DX8CALL(DrawIndexedPrimitive(
 					(D3DPRIMITIVETYPE)primitive_type,
 					min_vertex_index,
