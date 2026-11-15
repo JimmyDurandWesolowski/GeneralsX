@@ -192,6 +192,8 @@ public:
 	void removeTerrainBibHighlighting();
 
 	W3DShroud *getShroud()	{return m_shroud;}
+	// GeneralsX @feature local 13/11/2026 Cloud texture, also projected on objects by the object cloud pass.
+	TextureClass *getCloudTexture();
 	void updateShorelineTiles(Int minX, Int minY, Int maxX, Int maxY, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
 	void updateShorelineTile(Int X, Int Y, Int Border, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
 	void recordShoreLineSortInfos();

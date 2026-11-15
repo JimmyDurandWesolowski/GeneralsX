@@ -70,6 +70,16 @@ protected:
 	Bool m_allowUninstall;		///<flag which allows uninstalling this material.
 };
 
+// GeneralsX @feature local 13/11/2026 Cloud shadows on objects.
+/** Material pass that multiplies an object by the moving terrain cloud texture. */
+class W3DCloudMaterialPassClass : public MaterialPassClass
+{
+public:
+	virtual void	Install_Materials() const override;
+	virtual void	UnInstall_Materials() const override;
+	static Bool		isActive();	///< cloud shadows on, daytime, and not disabled with GX_CLOUD_OBJECTS=0
+};
+
 /** Terrain shroud rendering class */
 class W3DShroud
 {

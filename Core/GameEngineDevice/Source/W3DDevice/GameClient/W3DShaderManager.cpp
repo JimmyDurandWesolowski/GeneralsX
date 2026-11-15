@@ -72,6 +72,7 @@
 #include "Common/GlobalData.h"
 #include "Common/GameLOD.h"
 #include "d3dx8tex.h"
+#include <cstdlib>
 #include "WW3D2/dx8caps.h"
 
 
@@ -1584,10 +1585,25 @@ W3DShaderInterface *FlatTerrainShaderList[]=
 	nullptr
 };
 
+// GeneralsX @feature local 13/11/2026 Cloud tuning from the environment (play-zh.sh):
+// GX_CLOUD_SPEED multiplies the drift speed, GX_CLOUD_SIZE the size of the cloud pattern.
+static float envFactor(const char *name, float lo, float hi)
+{
+	const char *v = getenv(name);
+	if (v == nullptr || *v == 0)
+		return 1.0f;
+	float f = (float)atof(v);
+	return f < lo ? lo : (f > hi ? hi : f);
+}
+static float s_cloudStretch = 1.0f;	///< 1/size multiplier for the cloud projection
+
 Int TerrainShader2Stage::init()
 {
 	//initialize settings for uv animated clouds
-	m_xSlidePerSecond = -0.02f;
+	const float speed = envFactor("GX_CLOUD_SPEED", 0.0f, 10.0f);
+	const float size = envFactor("GX_CLOUD_SIZE", 0.1f, 10.0f);
+	s_cloudStretch = 1.0f / size;
+	m_xSlidePerSecond = -0.02f * speed / size;	// texture units: keep world speed independent of size
 	m_ySlidePerSecond =  1.50f * m_xSlidePerSecond;
 	m_xOffset = 0;
 	m_yOffset = 0;
@@ -1638,7 +1654,7 @@ void TerrainShader2Stage::updateNoise1(D3DXMATRIX *destMatrix,D3DXMATRIX *curVie
 
 	D3DXMATRIX scale;
 
-	D3DXMatrixScaling(&scale, STRETCH_FACTOR, STRETCH_FACTOR,1);
+	D3DXMatrixScaling(&scale, STRETCH_FACTOR*s_cloudStretch, STRETCH_FACTOR*s_cloudStretch,1);
 	*destMatrix = *curViewInverse * scale;
 
 	D3DXMATRIX offset;
@@ -2263,6 +2279,84 @@ void CloudTextureShader::reset()
 	DX8Wrapper::Set_DX8_Texture_Stage_State( m_stageOfSet, D3DTSS_ALPHAOP,   D3DTOP_DISABLE );
 }
 
+// GeneralsX @feature local 13/11/2026 Cloud shadows on objects.
+/** Extra material pass for units, buildings and props: multiplies what was just drawn by the
+	terrain's cloud texture, projected from above with the same matrix as the terrain, so a
+	passing cloud darkens the ground and everything standing on it together. Modelled on
+	ShroudTextureShader (depth EQUAL, multiplicative sprite shader: texture only, no fog). */
+class ObjectCloudShader : public W3DShaderInterface
+{
+	virtual Int set(Int stage) override;
+	virtual Int init() override;
+	virtual void reset() override;
+	Int m_stageOfSet;
+} objectCloudShader;
+
+W3DShaderInterface *ObjectCloudShaderList[]=
+{
+	&objectCloudShader,
+	nullptr
+};
+
+Int ObjectCloudShader::init()
+{
+	W3DShaders[W3DShaderManager::ST_OBJECT_CLOUD]=&objectCloudShader;
+	W3DShadersPassCount[W3DShaderManager::ST_OBJECT_CLOUD]=1;
+	return TRUE;
+}
+
+Int ObjectCloudShader::set(Int stage)
+{
+	//force WW3D2 system to set it's states so it won't later overwrite our custom settings.
+	VertexMaterialClass *vmat=VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
+	DX8Wrapper::Set_Material(vmat);
+	REF_PTR_RELEASE(vmat);
+	DX8Wrapper::Set_Texture(stage, W3DShaderManager::getShaderTexture(0));	//cloud texture stored in slot 0
+	DX8Wrapper::Set_Shader(ShaderClass::_PresetMultiplicativeSpriteShader);
+	DX8Wrapper::Apply_Render_State_Changes();
+
+	Matrix4x4 curView;
+	DX8Wrapper::_Get_DX8_Transform(D3DTS_VIEW, curView);
+	D3DXMATRIX inv;
+	float det;
+	D3DXMatrixInverse(&inv, &det, (D3DXMATRIX*)&curView);
+	terrainShader2Stage.updateNoise1((D3DXMATRIX*)&curView,&inv,false);	//same projection as the terrain clouds
+
+	DX8Wrapper::Set_DX8_Texture_Stage_State(stage,  D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(stage,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
+	DX8Wrapper::_Set_DX8_Transform((D3DTRANSFORMSTATETYPE )(D3DTS_TEXTURE0+stage), curView);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(stage, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,D3DCMP_EQUAL);	//only the pixels the object itself drew
+
+	m_stageOfSet=stage;
+	return TRUE;
+}
+
+// GeneralsX @feature Claude 13/11/2026 Same cloud projection as the terrain, for vertex shaders working in world space (trees)
+Bool W3DShaderManager::getCloudWorldMapping(Vector4 &uRow, Vector4 &vRow)
+{
+	const char *env = getenv("GX_CLOUD_OBJECTS");
+	if (env && env[0] == '0')
+		return FALSE;
+	if (!TheTerrainRenderObject || !TheGlobalData->m_useCloudMap || TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT || !TheTerrainRenderObject->getCloudTexture())
+		return FALSE;
+	D3DXMATRIX ident, m;
+	D3DXMatrixIdentity(&ident);
+	terrainShader2Stage.updateNoise1(&m, &ident, false);	// = scale * offset (row vectors)
+	uRow.Set(m._11, m._21, m._31, m._41);
+	vRow.Set(m._12, m._22, m._32, m._42);
+	return TRUE;
+}
+
+void ObjectCloudShader::reset()
+{
+	DX8Wrapper::Set_Texture(m_stageOfSet,nullptr);
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC,D3DCMP_LESSEQUAL);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_TEXCOORDINDEX, m_stageOfSet);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(m_stageOfSet,  D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+}
+
 /*===========================================================================================*/
 /*=========      Road Shaders	=========================================================*/
 /*===========================================================================================*/
@@ -2617,6 +2711,7 @@ W3DShaderInterface **MasterShaderList[]=
 	MaskShaderList,
 	CloudShaderList,
 	FlatTerrainShaderList,
+	ObjectCloudShaderList,
 	nullptr
 };
 

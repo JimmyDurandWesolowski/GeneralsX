@@ -2885,6 +2885,11 @@ void BaseHeightMapRenderObjClass::loadPostProcess()
 }
 
 //=============================================================================
+TextureClass *BaseHeightMapRenderObjClass::getCloudTexture()
+{
+	return m_stageTwoTexture;
+}
+
 Bool BaseHeightMapRenderObjClass::useCloud()
 {
 	return TheGlobalData->m_useCloudMap && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;

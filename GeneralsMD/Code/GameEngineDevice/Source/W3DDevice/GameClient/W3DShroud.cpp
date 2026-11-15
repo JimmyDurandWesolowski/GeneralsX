@@ -28,6 +28,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "Lib/BaseType.h"
+#include <cstdlib>
 #include "WW3D2/camera.h"
 #include "WWLib/simplevec.h"
 #include "WW3D2/dx8wrapper.h"
@@ -725,6 +726,32 @@ void W3DShroudMaterialPassClass::Install_Materials() const
 void W3DShroudMaterialPassClass::UnInstall_Materials() const
 {
 	W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
+}
+
+//-----------------------------------------------------------------------------
+// GeneralsX @feature local 13/11/2026 Cloud shadows on objects.
+Bool W3DCloudMaterialPassClass::isActive()
+{
+	static int envEnabled = -1;
+	if (envEnabled < 0)
+	{
+		const char *v = getenv("GX_CLOUD_OBJECTS");
+		envEnabled = (v != nullptr && v[0] == '0') ? 0 : 1;
+	}
+	return envEnabled && TheGlobalData && TheGlobalData->m_useCloudMap
+		&& TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT
+		&& TheTerrainRenderObject && TheTerrainRenderObject->getCloudTexture();
+}
+
+void W3DCloudMaterialPassClass::Install_Materials() const
+{
+	W3DShaderManager::setTexture(0, TheTerrainRenderObject->getCloudTexture());
+	W3DShaderManager::setShader(W3DShaderManager::ST_OBJECT_CLOUD, 0);
+}
+
+void W3DCloudMaterialPassClass::UnInstall_Materials() const
+{
+	W3DShaderManager::resetShader(W3DShaderManager::ST_OBJECT_CLOUD);
 }
 
 //-----------------------------------------------------------------------------

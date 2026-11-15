@@ -71,6 +71,7 @@ public:
 		ST_FLAT_TERRAIN_BASE_NOISE2,	//shader to apply base texture and cloud/noise 2.
 		ST_FLAT_TERRAIN_BASE_NOISE12,//shader to apply base texture and both cloud/noise
 		ST_FLAT_SHROUD_TEXTURE,		//shader to apply shroud texture projection.
+		ST_OBJECT_CLOUD,		//GeneralsX: multiplicative pass projecting the terrain clouds onto objects.
 		ST_MAX
 	};
 
@@ -86,6 +87,8 @@ public:
 	static Int getShaderPasses(ShaderTypes shader);	///<rendering passes required for shader
 	static Int setShader(ShaderTypes shader, Int pass);	///<enable specific shader pass.
 	static Int setShroudTex(Int stage);	///<Set shroud in a texture stage.
+	// GeneralsX @feature Claude 13/11/2026 World xy -> cloud texture uv rows (dp4 with (x,y,z,1)), FALSE when clouds are off
+	static Bool getCloudWorldMapping(Vector4 &uRow, Vector4 &vRow);
 	static void resetShader(ShaderTypes shader);	///<make sure W3D2 gets restored to normal
 	///Specify all textures (up to 8) which can be accessed by the shaders.
 	static void setTexture(Int stage,TextureClass* texture) {m_Textures[stage]=texture;}

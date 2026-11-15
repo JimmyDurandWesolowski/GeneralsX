@@ -51,6 +51,7 @@ enum CustomScenePassModes CPP_11(: Int);
 class MaterialPassClass;
 class W3DShroudMaterialPassClass;
 class W3DMaskMaterialPassClass;
+class W3DCloudMaterialPassClass;
 //-----------------------------------------------------------------------------
 // RTS3DScene
 //-----------------------------------------------------------------------------
@@ -119,6 +120,7 @@ protected:
 	LightEnvironmentClass	m_foggedLightEnv;		///<default light environment applied to objects without custom/dynamic lighting.
 
 	W3DShroudMaterialPassClass	*m_shroudMaterialPass;	///< Custom render pass which applies shrouds to objects
+	W3DCloudMaterialPassClass *m_cloudMaterialPass;			///< GeneralsX: moving cloud shadows on objects
 	W3DMaskMaterialPassClass *m_maskMaterialPass;			///< Custom render pass applied to entire scene used to mask out pixels.
 	MaterialPassClass *m_heatVisionMaterialPass;			///< Custom render passed applied on top of objects with heatvision effect.
 	MaterialPassClass *m_heatVisionOnlyPass;					///< Custom render pass applied in place of regular pass on objects with heat vision effect.

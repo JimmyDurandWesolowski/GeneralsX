@@ -113,6 +113,7 @@ RTS3DScene::RTS3DScene()
 #endif
 
 	m_maskMaterialPass = NEW_REF(W3DMaskMaterialPassClass,());
+	m_cloudMaterialPass = NEW_REF(W3DCloudMaterialPassClass,());
 	m_customPassMode = SCENE_PASS_DEFAULT;
 
 	m_heatVisionMaterialPass = NEW_REF(MaterialPassClass,());
@@ -218,6 +219,7 @@ RTS3DScene::~RTS3DScene()
 	REF_PTR_RELEASE(m_shroudMaterialPass);
 
 	REF_PTR_RELEASE(m_maskMaterialPass);
+	REF_PTR_RELEASE(m_cloudMaterialPass);
 
 	REF_PTR_RELEASE(m_heatVisionMaterialPass);
 
@@ -807,6 +809,11 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 
 			if (m_customPassMode == SCENE_PASS_DEFAULT)
 			{
+				// GeneralsX @feature local 13/11/2026 Moving cloud shadows on objects, like on the terrain.
+				// Not on stealth-detected units, which draw only their extra passes.
+				const Bool cloud = m_cloudMaterialPass && !doExtraFlagsPop && W3DCloudMaterialPassClass::isActive();
+				if (cloud)
+					rinfo.Push_Material_Pass(m_cloudMaterialPass);
 				if (ss <= OBJECTSHROUD_CLEAR)
 				{
 					robj->Render(rinfo);
@@ -817,6 +824,8 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 					robj->Render(rinfo);
 					rinfo.Pop_Material_Pass();
 				}
+				if (cloud)
+					rinfo.Pop_Material_Pass();
 			}
 			else if (m_maskMaterialPass)
 			{
