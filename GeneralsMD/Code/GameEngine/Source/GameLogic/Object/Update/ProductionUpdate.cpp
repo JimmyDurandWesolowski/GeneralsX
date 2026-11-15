@@ -105,7 +105,7 @@ ProductionUpdateModuleData::ProductionUpdateModuleData()
 	m_doorClosingTime = 0;
 	m_constructionCompleteDuration = 0;
 	m_quantityModifiers.clear();
-	m_maxQueueEntries = 9;
+	m_maxQueueEntries = 99; // GeneralsX: was 9 (only factories use the default; the queue bar shows 9 plus "+N")
 	m_disabledTypesToProcess = MAKE_DISABLED_MASK(DISABLED_HELD);
 }
 

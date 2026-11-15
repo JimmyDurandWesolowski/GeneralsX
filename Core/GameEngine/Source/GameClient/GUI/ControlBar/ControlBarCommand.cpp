@@ -686,6 +686,14 @@ void ControlBar::populateBuildQueue( Object *producer )
 	//
 	m_displayedQueueCount = pu->getProductionCount();
 
+	// GeneralsX: entries beyond the visible buttons are summarised on the last one
+	if( m_displayedQueueCount > MAX_BUILD_QUEUE_BUTTONS )
+	{
+		UnicodeString more;
+		more.format( L"+%u", m_displayedQueueCount - MAX_BUILD_QUEUE_BUTTONS );   // hidden behind the last button
+		GadgetButtonSetText( m_queueData[ MAX_BUILD_QUEUE_BUTTONS - 1 ].control, more );
+	}
+
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1120,7 +1128,7 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 		return COMMAND_RESTRICTED;
 	}
 
-	Bool queueMaxed = pu ? ( pu->getProductionCount() == MAX_BUILD_QUEUE_BUTTONS ) : FALSE;
+	Bool queueMaxed = pu ? ( pu->canQueueUpgrade( nullptr ) == CANMAKE_QUEUE_FULL ) : FALSE;
 
 	switch( command->getCommandType() )
 	{

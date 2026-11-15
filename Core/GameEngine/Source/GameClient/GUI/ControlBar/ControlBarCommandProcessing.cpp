@@ -50,6 +50,7 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/Keyboard.h"
 #include "GameClient/AnimateWindowManager.h"
 
 #include "GameLogic/GameLogic.h"
@@ -440,14 +441,19 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 
 			}
 
-			// get a new production id to assign to this
-			ProductionID productionID = pu->requestUniqueUnitID();
+			// GeneralsX: Shift+click queues 5 (the game logic drops the ones the player can't afford
+			// or that don't fit in the queue, exactly as for separate clicks)
+			const Int count = ( TheKeyboard && TheKeyboard->isShift() ) ? 5 : 1;
+			for( Int n = 0; n < count; ++n )
+			{
+				// get a new production id to assign to this
+				ProductionID productionID = pu->requestUniqueUnitID();
 
-			// create a message to build this thing
-
-			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_CREATE );
-			msg->appendIntegerArgument( whatToBuild->getTemplateID() );
-			msg->appendIntegerArgument( productionID );
+				// create a message to build this thing
+				GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_CREATE );
+				msg->appendIntegerArgument( whatToBuild->getTemplateID() );
+				msg->appendIntegerArgument( productionID );
+			}
 
 			break;
 
@@ -487,6 +493,28 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 			// sanity, we must control the producer ... if this isn't true they might be hacking the game
 			if( !producer->isLocallyControlled() )
 				break;
+
+			// GeneralsX: Shift+click cancels 5 of that unit type, the most recently queued first
+			// (so the one already in production keeps its progress unless it is the last left)
+			ProductionUpdateInterface *pu = producer->getProductionUpdateInterface();
+			const ProductionEntry *clicked = nullptr;
+			for( const ProductionEntry *e = pu ? pu->firstProduction() : nullptr; e; e = pu->nextProduction( e ) )
+				if( e->getProductionID() == productionIDToCancel )
+					clicked = e;
+			if( TheKeyboard && TheKeyboard->isShift() && clicked && clicked->getProductionType() == PRODUCTION_UNIT )
+			{
+				std::vector<ProductionID> same;
+				for( const ProductionEntry *e = pu->firstProduction(); e; e = pu->nextProduction( e ) )
+					if( e->getProductionType() == PRODUCTION_UNIT && e->getProductionObject() == clicked->getProductionObject() )
+						same.push_back( e->getProductionID() );
+				for( Int n = 0; n < 5 && !same.empty(); ++n )
+				{
+					GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_CANCEL_UNIT_CREATE );
+					msg->appendIntegerArgument( same.back() );
+					same.pop_back();
+				}
+				break;
+			}
 
 			// send a message to cancel that particular production entry
 			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_CANCEL_UNIT_CREATE );
