@@ -1,0 +1,127 @@
+diff --git a/Core/GameEngine/Source/GameLogic/Map/SidesList.cpp b/Core/GameEngine/Source/GameLogic/Map/SidesList.cpp
+index 3607bd94..ea39b138 100644
+--- a/Core/GameEngine/Source/GameLogic/Map/SidesList.cpp
++++ b/Core/GameEngine/Source/GameLogic/Map/SidesList.cpp
+@@ -300,7 +300,7 @@ Bool SidesList::ParseSidesDataChunk(DataChunkInput &file, DataChunkInfo *info, v
+ 	if (!file.parse(nullptr)) {
+ 		throw(ERROR_CORRUPT_FILE_FORMAT);
+ 	}
+-	ScriptList *scripts[MAX_PLAYER_COUNT];
++	ScriptList *scripts[MAX_SKIRMISH_SIDES]; // GeneralsX: room for every list a file may hold
+ 	count = ScriptList::getReadScripts(scripts);
+ 	for (i=0; i<count; i++) {
+ 		if (i<TheSidesList->getNumSides()) {
+@@ -560,7 +560,7 @@ void SidesList::prepareForMP_or_Skirmish()
+ 					DEBUG_LOG(("ERROR - Unable to read in skirmish scripts."));
+ 					return;
+ 				}
+-				ScriptList *scripts[MAX_PLAYER_COUNT];
++				ScriptList *scripts[MAX_SKIRMISH_SIDES]; // GeneralsX: room for every list a file may hold
+ 				Int count = ScriptList::getReadScripts(scripts);
+ #ifdef ALLOW_DEBUG_UTILS
+ 				fprintf(stderr, "[SKIRMISH_DIAG] Parsed SkirmishScripts.scb scriptCount=%d\n", count);
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameLogic/ScriptEngine.h b/GeneralsMD/Code/GameEngine/Include/GameLogic/ScriptEngine.h
+index 88671d3c..0c5415e9 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameLogic/ScriptEngine.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameLogic/ScriptEngine.h
+@@ -76,7 +76,7 @@ struct NamedReveal
+ struct TScriptListReadInfo
+ {
+ 	Int numLists;
+-	ScriptList *readLists[MAX_PLAYER_COUNT];
++	ScriptList *readLists[MAX_READ_SCRIPT_LISTS];
+ };
+ 
+ struct TCounter
+diff --git a/GeneralsMD/Code/GameEngine/Include/GameLogic/Scripts.h b/GeneralsMD/Code/GameEngine/Include/GameLogic/Scripts.h
+index 069250f8..a6ca83f7 100644
+--- a/GeneralsMD/Code/GameEngine/Include/GameLogic/Scripts.h
++++ b/GeneralsMD/Code/GameEngine/Include/GameLogic/Scripts.h
+@@ -1078,6 +1078,10 @@ class ConditionTemplate : public Template{};
+ /// Template for action.
+ class ActionTemplate : public Template{};
+ 
++// GeneralsX: script lists one file may hold (SkirmishScripts.scb has one per skirmish faction;
++// stock used 14 of MAX_PLAYER_COUNT = 16, mod factions need more)
++enum { MAX_READ_SCRIPT_LISTS = 64 };
++
+ //-------------------------------------------------------------------------------------------------
+ // ******************************** class ScriptList ***********************************************
+ //-------------------------------------------------------------------------------------------------
+@@ -1098,7 +1102,7 @@ protected:
+ 	Script				*m_firstScript;
+ 	static Int		m_curId;
+ 
+-	static ScriptList *s_readLists[MAX_PLAYER_COUNT];
++	static ScriptList *s_readLists[MAX_READ_SCRIPT_LISTS];
+ 	static Int				s_numInReadList;
+ 
+ public:
+@@ -1133,5 +1137,5 @@ public:
+ 
+ 	/// Returns array of script list pointers.  This can only be called once after scripts
+ 	/// are read, and the caller is responsible for deleting the scripts.
+-	static Int getReadScripts(ScriptList *scriptLists[MAX_PLAYER_COUNT]);
++	static Int getReadScripts(ScriptList *scriptLists[MAX_READ_SCRIPT_LISTS]);
+ };
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/ScriptEngine/Scripts.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/ScriptEngine/Scripts.cpp
+index 2703db7a..51655048 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/ScriptEngine/Scripts.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/ScriptEngine/Scripts.cpp
+@@ -177,7 +177,7 @@ enum { AT_END = 0x00FFFFFF };
+ // ******************************** class  ScriptList *********************************************
+ //-------------------------------------------------------------------------------------------------
+ // Statics ///////////////////////////////////////////////////////////////////////////////////////
+-ScriptList *ScriptList::s_readLists[MAX_PLAYER_COUNT] = {0};
++ScriptList *ScriptList::s_readLists[MAX_READ_SCRIPT_LISTS] = {0};
+ Int					ScriptList::s_numInReadList = 0;
+ 
+ Int ScriptList::m_curId = 0;
+@@ -543,12 +543,12 @@ Bool ScriptList::ParseScriptsDataChunk(DataChunkInput &file, DataChunkInfo *info
+ 		s_readLists[i] = nullptr;
+ 	}
+ 	TScriptListReadInfo readInfo;
+-	for (i=0; i<MAX_PLAYER_COUNT; i++) {
++	for (i=0; i<MAX_READ_SCRIPT_LISTS; i++) {
+ 		readInfo.readLists[i] = nullptr;
+ 	}
+ 	readInfo.numLists = 0;
+ 	if (file.parse(&readInfo)) {
+-		DEBUG_ASSERTCRASH(readInfo.numLists<MAX_PLAYER_COUNT, ("Read too many, overrun buffer."));
++		DEBUG_ASSERTCRASH(readInfo.numLists<=MAX_READ_SCRIPT_LISTS, ("Read too many, overrun buffer."));
+ 		s_numInReadList = readInfo.numLists;
+ 		for (i=0; i<s_numInReadList; i++) {
+ 			s_readLists[i] = readInfo.readLists[i];
+@@ -563,7 +563,7 @@ Bool ScriptList::ParseScriptsDataChunk(DataChunkInput &file, DataChunkInfo *info
+ * ScriptList::ParseScriptsDataChunk.
+ *
+ */
+-Int ScriptList::getReadScripts(ScriptList *scriptLists[MAX_PLAYER_COUNT])
++Int ScriptList::getReadScripts(ScriptList *scriptLists[MAX_READ_SCRIPT_LISTS])
+ {
+ 	Int i;
+ 	Int count = s_numInReadList;
+@@ -622,8 +622,8 @@ void ScriptList::WriteScriptListDataChunk(DataChunkOutput &chunkWriter)
+ Bool ScriptList::ParseScriptListDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
+ {
+ 	TScriptListReadInfo *pInfo = (TScriptListReadInfo*)userData;
+-	DEBUG_ASSERTCRASH(pInfo->numLists < MAX_PLAYER_COUNT, ("Too many."));
+-	if (pInfo->numLists >= MAX_PLAYER_COUNT) return false;
++	DEBUG_ASSERTCRASH(pInfo->numLists < MAX_READ_SCRIPT_LISTS, ("Too many."));
++	if (pInfo->numLists >= MAX_READ_SCRIPT_LISTS) return false;
+ 	pInfo->readLists[pInfo->numLists] = newInstance(ScriptList);
+ 	Int cur = pInfo->numLists;
+ 	pInfo->numLists++;
+diff --git a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
+index 5335b696..be458503 100644
+--- a/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
++++ b/GeneralsMD/Code/GameEngine/Source/GameLogic/System/GameLogic.cpp
+@@ -1684,7 +1684,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
+ 					DEBUG_LOG(("ERROR - Unable to read in multiplayer scripts."));
+ 					return;
+ 				}
+-				ScriptList *scripts[MAX_PLAYER_COUNT];
++				ScriptList *scripts[SidesList::MAX_SKIRMISH_SIDES]; // GeneralsX: >= MAX_READ_SCRIPT_LISTS
+ 				Int count = ScriptList::getReadScripts(scripts);
+ #ifdef ALLOW_DEBUG_UTILS
+ 				fprintf(stderr, "[SKIRMISH_DIAG] Parsed MultiplayerScripts.scb scriptCount=%d\n", count);
