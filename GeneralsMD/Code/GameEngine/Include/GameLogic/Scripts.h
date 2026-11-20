@@ -1078,6 +1078,10 @@ class ConditionTemplate : public Template{};
 /// Template for action.
 class ActionTemplate : public Template{};
 
+// GeneralsX: script lists one file may hold (SkirmishScripts.scb has one per skirmish faction;
+// stock used 14 of MAX_PLAYER_COUNT = 16, mod factions need more)
+enum { MAX_READ_SCRIPT_LISTS = 64 };
+
 //-------------------------------------------------------------------------------------------------
 // ******************************** class ScriptList ***********************************************
 //-------------------------------------------------------------------------------------------------
@@ -1098,7 +1102,7 @@ protected:
 	Script				*m_firstScript;
 	static Int		m_curId;
 
-	static ScriptList *s_readLists[MAX_PLAYER_COUNT];
+	static ScriptList *s_readLists[MAX_READ_SCRIPT_LISTS];
 	static Int				s_numInReadList;
 
 public:
@@ -1133,5 +1137,5 @@ public:
 
 	/// Returns array of script list pointers.  This can only be called once after scripts
 	/// are read, and the caller is responsible for deleting the scripts.
-	static Int getReadScripts(ScriptList *scriptLists[MAX_PLAYER_COUNT]);
+	static Int getReadScripts(ScriptList *scriptLists[MAX_READ_SCRIPT_LISTS]);
 };

@@ -177,7 +177,7 @@ enum { AT_END = 0x00FFFFFF };
 // ******************************** class  ScriptList *********************************************
 //-------------------------------------------------------------------------------------------------
 // Statics ///////////////////////////////////////////////////////////////////////////////////////
-ScriptList *ScriptList::s_readLists[MAX_PLAYER_COUNT] = {0};
+ScriptList *ScriptList::s_readLists[MAX_READ_SCRIPT_LISTS] = {0};
 Int					ScriptList::s_numInReadList = 0;
 
 Int ScriptList::m_curId = 0;
@@ -543,12 +543,12 @@ Bool ScriptList::ParseScriptsDataChunk(DataChunkInput &file, DataChunkInfo *info
 		s_readLists[i] = nullptr;
 	}
 	TScriptListReadInfo readInfo;
-	for (i=0; i<MAX_PLAYER_COUNT; i++) {
+	for (i=0; i<MAX_READ_SCRIPT_LISTS; i++) {
 		readInfo.readLists[i] = nullptr;
 	}
 	readInfo.numLists = 0;
 	if (file.parse(&readInfo)) {
-		DEBUG_ASSERTCRASH(readInfo.numLists<MAX_PLAYER_COUNT, ("Read too many, overrun buffer."));
+		DEBUG_ASSERTCRASH(readInfo.numLists<=MAX_READ_SCRIPT_LISTS, ("Read too many, overrun buffer."));
 		s_numInReadList = readInfo.numLists;
 		for (i=0; i<s_numInReadList; i++) {
 			s_readLists[i] = readInfo.readLists[i];
@@ -563,7 +563,7 @@ Bool ScriptList::ParseScriptsDataChunk(DataChunkInput &file, DataChunkInfo *info
 * ScriptList::ParseScriptsDataChunk.
 *
 */
-Int ScriptList::getReadScripts(ScriptList *scriptLists[MAX_PLAYER_COUNT])
+Int ScriptList::getReadScripts(ScriptList *scriptLists[MAX_READ_SCRIPT_LISTS])
 {
 	Int i;
 	Int count = s_numInReadList;
@@ -622,8 +622,8 @@ void ScriptList::WriteScriptListDataChunk(DataChunkOutput &chunkWriter)
 Bool ScriptList::ParseScriptListDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData)
 {
 	TScriptListReadInfo *pInfo = (TScriptListReadInfo*)userData;
-	DEBUG_ASSERTCRASH(pInfo->numLists < MAX_PLAYER_COUNT, ("Too many."));
-	if (pInfo->numLists >= MAX_PLAYER_COUNT) return false;
+	DEBUG_ASSERTCRASH(pInfo->numLists < MAX_READ_SCRIPT_LISTS, ("Too many."));
+	if (pInfo->numLists >= MAX_READ_SCRIPT_LISTS) return false;
 	pInfo->readLists[pInfo->numLists] = newInstance(ScriptList);
 	Int cur = pInfo->numLists;
 	pInfo->numLists++;

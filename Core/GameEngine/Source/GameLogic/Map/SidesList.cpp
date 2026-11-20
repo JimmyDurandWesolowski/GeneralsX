@@ -300,7 +300,7 @@ Bool SidesList::ParseSidesDataChunk(DataChunkInput &file, DataChunkInfo *info, v
 	if (!file.parse(nullptr)) {
 		throw(ERROR_CORRUPT_FILE_FORMAT);
 	}
-	ScriptList *scripts[MAX_PLAYER_COUNT];
+	ScriptList *scripts[MAX_SKIRMISH_SIDES]; // GeneralsX: room for every list a file may hold
 	count = ScriptList::getReadScripts(scripts);
 	for (i=0; i<count; i++) {
 		if (i<TheSidesList->getNumSides()) {
@@ -560,7 +560,7 @@ void SidesList::prepareForMP_or_Skirmish()
 					DEBUG_LOG(("ERROR - Unable to read in skirmish scripts."));
 					return;
 				}
-				ScriptList *scripts[MAX_PLAYER_COUNT];
+				ScriptList *scripts[MAX_SKIRMISH_SIDES]; // GeneralsX: room for every list a file may hold
 				Int count = ScriptList::getReadScripts(scripts);
 #ifdef ALLOW_DEBUG_UTILS
 				fprintf(stderr, "[SKIRMISH_DIAG] Parsed SkirmishScripts.scb scriptCount=%d\n", count);

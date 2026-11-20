@@ -1684,7 +1684,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					DEBUG_LOG(("ERROR - Unable to read in multiplayer scripts."));
 					return;
 				}
-				ScriptList *scripts[MAX_PLAYER_COUNT];
+				ScriptList *scripts[SidesList::MAX_SKIRMISH_SIDES]; // GeneralsX: >= MAX_READ_SCRIPT_LISTS
 				Int count = ScriptList::getReadScripts(scripts);
 #ifdef ALLOW_DEBUG_UTILS
 				fprintf(stderr, "[SKIRMISH_DIAG] Parsed MultiplayerScripts.scb scriptCount=%d\n", count);
