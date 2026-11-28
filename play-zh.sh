@@ -18,6 +18,10 @@
 #   GX_CLOUD_SIZE=2    size of the cloud pattern (default 2 = twice stock, 1 = stock)
 #   GX_CLOUD_SPEED=1   drift speed (default 1 = stock wind speed, 0 = still)
 # Set NO_VKBASALT=1 to launch without vkBasalt post-processing.
+# Intro videos are skipped (-nologo); GX_INTRO=1 plays them.
+# Effects ported from ModernGeneralsZH (engine patch shockwaves-and-water.patch):
+#   GX_SHOCKWAVES=0   no screen ripple from big explosions
+#   GX_WATER=0        classic water instead of the updated shader (which needs the patched DXVK: tools/engine-patches/build-dxvk.sh)
 # Note: mods change game files, so use GX_MODS=none (or leave out factions) for online games with
 # unmodded players; everyone in a game needs the same Factions.big.
 set -e
@@ -53,4 +57,5 @@ MOD_ARGS=()
 if [ ${#used[@]} -gt 0 ]; then MOD_ARGS=(-mod "$MOD_ACTIVE"); echo "mods: ${used[*]}"; else echo "mods: none"; fi
 
 cd "$GAME_DIR"
-exec ./GeneralsXZH "${MOD_ARGS[@]}" "$@"
+INTRO_ARGS=(); [ "${GX_INTRO:-0}" = 1 ] || INTRO_ARGS=(-nologo)
+exec ./GeneralsXZH "${MOD_ARGS[@]}" "${INTRO_ARGS[@]}" "$@"

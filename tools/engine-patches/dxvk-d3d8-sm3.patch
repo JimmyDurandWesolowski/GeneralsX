@@ -1,0 +1,14 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 4313f6a..947f0c0 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -3711,7 +3711,8 @@ namespace dxvk {
+     const uint32_t majorVersion = D3DSHADER_VERSION_MAJOR(pFunction[0]);
+     const uint32_t minorVersion = D3DSHADER_VERSION_MINOR(pFunction[0]);
+ 
+-    const uint32_t shaderModelPS = m_isD3D8Compatible ? std::min(1u, m_d3d9Options.shaderModel) : m_d3d9Options.shaderModel;
++    // GeneralsX: allow SM2/SM3 pixel shaders on D3D8 devices (updated water shader, as in ModernGeneralsZH's DXVK patch)
++    const uint32_t shaderModelPS = m_d3d9Options.shaderModel;
+ 
+     if (unlikely(majorVersion > shaderModelPS
+              || (majorVersion == 1 && minorVersion > 4)
