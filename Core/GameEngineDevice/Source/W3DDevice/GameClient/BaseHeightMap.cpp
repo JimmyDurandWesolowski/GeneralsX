@@ -95,6 +95,7 @@
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/FlatHeightMap.h"
 #include "W3DDevice/GameClient/W3DSmudge.h"
+#include "W3DDevice/GameClient/W3DShockwave.h"
 #include "W3DDevice/GameClient/W3DSnow.h"
 
 
@@ -427,6 +428,7 @@ void BaseHeightMapRenderObjClass::ReleaseResources()
 
 	if (TheSmudgeManager)
 		TheSmudgeManager->ReleaseResources();
+	W3DShockwave::releaseResources();	// back buffer copy of the explosion shockwaves (default pool)
 
 	if (TheSnowManager)
 		((W3DSnowManager *)TheSnowManager)->ReleaseResources();

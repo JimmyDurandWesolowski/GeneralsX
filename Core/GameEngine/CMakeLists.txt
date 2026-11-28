@@ -169,6 +169,7 @@ set(GAMEENGINE_SRC
     Include/GameClient/ExtendedMessageBox.h
 #    Include/GameClient/FontDesc.h
     Include/GameClient/FXList.h
+    Include/GameClient/Shockwave.h
     Include/GameClient/Gadget.h
     Include/GameClient/GadgetCheckBox.h
     Include/GameClient/GadgetComboBox.h
@@ -724,6 +725,7 @@ set(GAMEENGINE_SRC
     Source/GameClient/DrawGroupInfo.cpp
 #    Source/GameClient/Eva.cpp
     Source/GameClient/FXList.cpp
+    Source/GameClient/Shockwave.cpp
 #    Source/GameClient/GameClient.cpp
     Source/GameClient/GameClientDispatch.cpp
     Source/GameClient/GameText.cpp
